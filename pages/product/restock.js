@@ -307,14 +307,15 @@ export default function Restock() {
         product.restockQuantity > 0 &&
         product.newBuyPrice > 0 &&
         product.baseBuyPrice > 0 &&
-        product.amountOwed >= 0
+        product.amountOwed >= 0 &&
+        (product.expiryTracked !== true || (product.expiryDate && product.expiryDate > new Date().toISOString().slice(0, 10)))
       )
 
       if (!isValid) {
         toast({
           variant: "destructive",
           title: "Validation Error",
-          description: "Select one supplier and fill valid quantity and buy price for each product"
+          description: "Select one supplier, fill valid quantities and prices, and add a future expiry date for every expiry-tracked product"
         })
         return
       }
@@ -322,7 +323,13 @@ export default function Restock() {
       const invoiceResult = await window.electronAPI.realmOperation('createInvoice', buildInvoice(sanitizedProducts))
       if (!invoiceResult.success) throw new Error(invoiceResult.error)
 
-      const result = await window.electronAPI.realmOperation('restockProducts', { products: sanitizedProducts, storeNo })
+      const invoiceId = invoiceResult.invoices?.[0]?._id
+      if (!invoiceId) throw new Error('The supplier invoice was created without an invoice ID')
+
+      const result = await window.electronAPI.realmOperation('restockProducts', {
+        products: sanitizedProducts.map((product) => ({ ...product, invoiceId })),
+        storeNo
+      })
 
       if (result.success) {
         toast({
@@ -499,12 +506,19 @@ export default function Restock() {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <Input
-                      type="date"
-                      value={product.expiryDate}
-                      onChange={(e) => updateSelectedProduct(product._id, 'expiryDate', e.target.value)}
-                      className="w-36"
-                    />
+                    <div className="space-y-1">
+                      <Input
+                        type="date"
+                        min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                        required={product.expiryTracked === true}
+                        value={product.expiryDate}
+                        onChange={(e) => updateSelectedProduct(product._id, 'expiryDate', e.target.value)}
+                        className="w-36"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        {product.expiryTracked === true ? 'Required for tracked stock' : 'Optional'}
+                      </p>
+                    </div>
                   </TableCell>
                   <TableCell>
                     <div className="text-sm font-medium">{product.amountOwed.toFixed(2)}</div>

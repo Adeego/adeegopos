@@ -1,18 +1,25 @@
 const { app, BrowserWindow, protocol, ipcMain, net, dialog } = require("electron");
 const path = require("path");
+const fs = require('fs');
 const dotenv = require('dotenv');
 
-// Load environment variables
-if (app.isPackaged) {
-  dotenv.config({ path: path.join(process.resourcesPath, '.env') });
-} else {
+// Development may use a local .env. Packaged builds only load an allowlisted,
+// non-secret runtime config generated at build time.
+if (!app.isPackaged) {
   dotenv.config();
+} else {
+  try {
+    const runtimeConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'out', 'runtime-config.json'), 'utf8'));
+    for (const key of ['ADEEGO_COUCHDB_URL', 'OPENAI_MODEL', 'OPENAI_OAUTH_PORT', 'OPENAI_OAUTH_ORIGINATOR']) {
+      if (runtimeConfig[key] && !process.env[key]) process.env[key] = String(runtimeConfig[key]);
+    }
+  } catch (error) {
+    console.warn('No packaged runtime configuration was loaded:', error.message);
+  }
 }
 const { openPouchDB } = require("./pouchSync");
 const setupIpcHandlers = require("./ipcHandlers");
-const { startTelegramBot, stopTelegramBot } = require("./services/aiAssistant/telegramBot");
 const { autoUpdater } = require("electron-updater");
-const fs = require('fs');
 const { execSync } = require('child_process');
 const escpos = require('escpos');
 escpos.Network = require('escpos-network');
@@ -258,9 +265,6 @@ app.on("ready", async () => {
     require("electron").powerMonitor.on("suspend", checkOnlineStatus);
     require("electron").powerMonitor.on("resume", checkOnlineStatus);
 
-    // Start Telegram bot (if configured)
-    startTelegramBot(pouch, process.env.DEFAULT_STORE_NO || '');
-
     // Check for updates on app start
     if (app.isPackaged) {
       autoUpdater.checkForUpdates();
@@ -280,9 +284,6 @@ app.on("window-all-closed", () => {
 app.on("before-quit", async (event) => {
   if (!app.isQuitting) {
     event.preventDefault();
-
-    // Stop Telegram bot
-    stopTelegramBot();
 
     // Close printer connection
     if (printer) {

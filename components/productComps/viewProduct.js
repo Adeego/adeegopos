@@ -30,7 +30,7 @@ import { toast } from '@/components/ui/use-toast';
 
 const { computeVariantUnitPrice, deriveMarginPercent } = require('../../lib/variantPricing');
 
-export default function ViewProduct({ product, fetchSelectedProduct, saleItems, handleArchiveProduct, handleEditState, canWriteProducts = false }) {
+export default function ViewProduct({ product, fetchSelectedProduct, saleItems, salesLoading, salesError, fetchProductSales, handleArchiveProduct, handleEditState, canWriteProducts = false }) {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false)
   const [editingVariant, setEditingVariant] = useState(null)
@@ -471,7 +471,7 @@ export default function ViewProduct({ product, fetchSelectedProduct, saleItems, 
         </Card>
       )}
 
-      <ProductSales saleItems={saleItems || []} />
+      <ProductSales saleItems={saleItems || []} loading={salesLoading} error={salesError} onRetry={fetchProductSales} />
 
       {/* Edit Variant Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>

@@ -27,6 +27,7 @@ import {
   TrendingUp,
   UsersRound,
   WalletCards,
+  Utensils,
 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
@@ -64,6 +65,7 @@ const icons = {
   trendingUp: TrendingUp,
   usersRound: UsersRound,
   walletCards: WalletCards,
+  utensils: Utensils,
 };
 
 const renderIcon = (name, className = 'h-5 w-5') => {

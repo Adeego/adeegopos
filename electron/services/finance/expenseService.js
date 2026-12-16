@@ -1,3 +1,4 @@
+const { hasRegisterWriteRunner, runAccountRegisterWrite } = require('../registerWriteGuard');
 const { v4: uuidv4 } = require('uuid');
 const { getAccountById, updateAccount } = require('./accountService');
 const {
@@ -214,10 +215,20 @@ async function archiveExpense(db, expenseId) {
   }
 }
 
+async function guardedExpenseWrite(db, payload, operation) {
+  try {
+    if (!hasRegisterWriteRunner(db)) return await operation();
+    const id = typeof payload === 'string' ? payload : payload._id;
+    const existing = id ? await db.get(id).catch((error) => error.status === 404 ? null : Promise.reject(error)) : null;
+    const data = { ...(existing || {}), ...(typeof payload === 'object' ? payload : {}) };
+    return await runAccountRegisterWrite(db, data.storeNo, [data.accountId, existing?.accountId], operation);
+  } catch (error) { return { success: false, error: error.message }; }
+}
+
 module.exports = {
-  createExpense,
+  createExpense: (db, payload, actor) => guardedExpenseWrite(db, payload, () => createExpense(db, payload, actor)),
   getAllExpenses,
   getExpenseById,
-  updateExpense,
-  archiveExpense,
+  updateExpense: (db, payload) => guardedExpenseWrite(db, payload, () => updateExpense(db, payload)),
+  archiveExpense: (db, id) => guardedExpenseWrite(db, id, () => archiveExpense(db, id)),
 };

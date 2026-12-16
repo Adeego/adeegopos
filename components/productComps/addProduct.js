@@ -41,6 +41,7 @@ export default function AddProduct({ fetchProducts }) {
     restock: false,
     barCode: "",
     expiryDate: "",
+    expiryTracked: false,
     variants: [], // Array to hold product variants
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -120,6 +121,9 @@ export default function AddProduct({ fetchProducts }) {
     e.preventDefault();
     setIsAddingProduct(true);
     try {
+      if (newProduct.expiryTracked && Number(newProduct.stock) > 0 && (!newProduct.expiryDate || newProduct.expiryDate <= new Date().toISOString().slice(0, 10))) {
+        throw new Error('A valid future expiry date is required for tracked opening stock');
+      }
       const productData = {
         ...newProduct,
         _id: `${storeNo}:${uuidv4()}`,
@@ -163,6 +167,7 @@ export default function AddProduct({ fetchProducts }) {
           restockPeriod: "",
           barCode: "",
           expiryDate: "",
+          expiryTracked: false,
           variants: [],
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -175,7 +180,7 @@ export default function AddProduct({ fetchProducts }) {
       console.error("Error creating product:", error);
       toast({
         title: "Error",
-        description: "Failed to create product. Please try again.",
+        description: error.message || "Failed to create product. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -275,8 +280,25 @@ export default function AddProduct({ fetchProducts }) {
                   type="date"
                   value={newProduct.expiryDate}
                   onChange={handleInputChange}
+                  min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                  required={newProduct.expiryTracked && Number(newProduct.stock) > 0}
                   className="col-span-3"
                 />
+              </div>
+              <div className="grid grid-cols-4 items-start gap-4">
+                <Label htmlFor="expiryTracked" className="text-right pt-1">
+                  Expiry Tracking
+                </Label>
+                <label className="col-span-3 flex items-start gap-2 text-sm">
+                  <input
+                    id="expiryTracked"
+                    type="checkbox"
+                    checked={newProduct.expiryTracked}
+                    onChange={(event) => setNewProduct((prev) => ({ ...prev, expiryTracked: event.target.checked }))}
+                    className="mt-1 h-4 w-4"
+                  />
+                  Require future expiry dates for all positive incoming batches
+                </label>
               </div>
               <div className="grid grid-cols-4 items-center gap-4">
                 <Label htmlFor="status" className="text-right">

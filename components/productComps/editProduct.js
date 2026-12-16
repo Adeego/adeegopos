@@ -45,7 +45,7 @@ export default function EditProduct({ product, handleEditState, fetchSelectedPro
       console.error('Error updating product:', error)
       toast({
         title: "Error",
-        description: "Failed to update product. Please try again.",
+        description: error.message || "Failed to update product. Please try again.",
         variant: "destructive",
       })
     }
@@ -76,6 +76,21 @@ export default function EditProduct({ product, handleEditState, fetchSelectedPro
                   <SelectItem value="L">L</SelectItem>
                 </SelectContent>
               </Select>
+            </div>
+          </div>
+          <div className="flex items-start gap-3 rounded-md border p-3">
+            <input
+              id="expiryTracked"
+              type="checkbox"
+              checked={formData.expiryTracked === true}
+              onChange={(event) => setFormData((prev) => ({ ...prev, expiryTracked: event.target.checked }))}
+              className="mt-1 h-4 w-4"
+            />
+            <div>
+              <Label htmlFor="expiryTracked">Track expiry dates</Label>
+              <p className="text-xs text-muted-foreground">
+                Future restocks will require a valid future expiry date. Reconcile current stock batches separately.
+              </p>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-4">

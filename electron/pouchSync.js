@@ -7,6 +7,9 @@ const fs = require('fs');
 const crypto = require('crypto');
 PouchDB.plugin(require("pouchdb-find"));
 
+const registerControlService = require('./services/registerControlService');
+const { setRegisterWriteRunner } = require('./services/registerWriteGuard');
+
 let localDB;
 let remoteDB;
 let remoteDBUrl = '';
@@ -55,7 +58,7 @@ async function acquireRegisterShift(storeNo, actor, requestedSessionId = null) {
   const now = new Date().toISOString();
   const sessionId = requestedSessionId || `${storeNo}:register-session:${crypto.randomUUID()}`;
   let current = await remote.get(id).catch((error) => error?.status === 404 ? null : Promise.reject(error));
-  if (current?.status === 'open') {
+  if (['open', 'pending_approval', 'closing'].includes(current?.status)) {
     return { success: false, error: `A shift is already open for ${current.cashier?.name || 'another cashier'}.`, control: current };
   }
   const next = {
@@ -96,7 +99,7 @@ async function releaseRegisterShift(storeNo, sessionId, closingBalances) {
   const remote = await getRemoteDb();
   const id = registerControlId(storeNo);
   const current = await remote.get(id);
-  if (current.status !== 'open' || current.sessionId !== sessionId) {
+  if (!['open', 'pending_approval', 'closing'].includes(current.status) || current.sessionId !== sessionId) {
     throw new Error('The central shift lock changed. Refresh before continuing.');
   }
   const now = new Date().toISOString();
@@ -115,11 +118,29 @@ async function assertRegisterShiftLock(storeNo, sessionId, actorId) {
 async function takeOverRegisterShift(storeNo, sessionId, actor, reason) {
   const remote = await getRemoteDb();
   const current = await remote.get(registerControlId(storeNo));
-  if (current.status !== 'open' || current.sessionId !== sessionId) throw new Error('This shift is no longer active.');
+  if (current.status !== 'open' || current.sessionId !== sessionId || current.operationLock?.recoveryRequired) throw new Error('This shift is no longer active or is awaiting recovery.');
   const now = new Date().toISOString();
   const takeover = { from: current.cashier || null, to: actor, reason, at: now };
   await remote.put({ ...current, cashier: actor, takeoverHistory: [...(current.takeoverHistory || []), takeover], updatedAt: now });
   return { success: true, takeover };
+}
+
+
+async function recoverRegisterShift(db, storeNo) {
+  return registerControlService.recoverRegisterControl(db, await getRemoteDb(), storeNo);
+}
+
+async function runRegisterOperation(db, options, operation) {
+  return registerControlService.runRegisterOperation(db, await getRemoteDb(), options, operation);
+}
+
+async function syncRegisterStoreFromCentral(db, storeNo) {
+  const prefix = `${storeNo}:`;
+  const result = await db.replicate.from(await getRemoteDb(), {
+    selector: { _id: { $gte: prefix, $lt: `${prefix}\ufff0`, $ne: registerControlId(storeNo) } },
+  });
+  if (result.errors?.length || result.doc_write_failures) throw new Error('Unable to sync the register review queue.');
+  return result;
 }
 
 function normalizeCredentialPhone(value) {
@@ -190,6 +211,7 @@ function openPouchDB() {
   }
   
   localDB = new PouchDB(dbPath, { auto_compaction: true });
+  setRegisterWriteRunner(localDB, (options, operation) => runRegisterOperation(localDB, options, operation));
   setupStoreNoListener();
   return localDB;
 }
@@ -405,6 +427,7 @@ function setupSync() {
       _id: {
         $gte: storePrefix,
         $lt: `${storePrefix}\ufff0`,
+        $ne: registerControlId(currentStoreNo),
       },
     },
   })
@@ -492,6 +515,9 @@ function setupStoreNoListener() {
 }
 
 module.exports = {
+  recoverRegisterShift,
+  runRegisterOperation,
+  syncRegisterStoreFromCentral,
   acquireRegisterShift,
   assertRegisterShiftLock,
   getRegisterShiftControl,

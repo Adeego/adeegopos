@@ -1,5 +1,6 @@
 import "@/styles/globals.css";
 import Sidebar from "@/components/sidebar";
+import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import useStaffStore from "@/stores/staffStore";
 import useWsinfoStore from "@/stores/wsinfo";
 import { useEffect, useMemo, useState } from "react";
@@ -41,6 +42,7 @@ export default function App({ Component, pageProps }) {
   });
   const [isSubscriptionValid, setIsSubscriptionValid] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const normalizedStaff = useMemo(() => normalizeStaff(staff), [staff]);
   const showAiButton = staff._id && can(normalizedStaff, 'assistant:use');
   const [accessDeniedPath, setAccessDeniedPath] = useState('');
@@ -235,11 +237,19 @@ if (!isStaffLoaded || !isWsinfoLoaded || isLoading) {
   return (
     <div className="flex">
       {wsinfo._id && staff._id && isSubscriptionValid && <Sidebar />}
-      <div className="p-4 flex-1 bg-muted/50">
+      <div className="min-w-0 p-4 flex-1 bg-muted/50">
         {
           wsinfo._id && staff._id && 
           <header className="flex items-center justify-between px-4 h-[50px] bg-white/80 backdrop-blur-sm z-40 mb-2 rounded-md border ">
             <div className="flex items-center">
+              <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+                <SheetTrigger asChild><Button variant="ghost" size="icon" className="mr-2 md:hidden" aria-label="Open navigation"><Menu className="h-4 w-4" /></Button></SheetTrigger>
+                <SheetContent side="left" className="overflow-y-auto p-0">
+                  <SheetTitle className="px-4 pt-6">Adeego POS</SheetTitle>
+                  <SheetDescription className="sr-only">Navigate to your available modules.</SheetDescription>
+                  <Sidebar mobile onNavigate={() => setMobileNavOpen(false)} />
+                </SheetContent>
+              </Sheet>
               <Button variant="ghost" size="icon" onClick={() => router.back()} className="mr-2">
                 <ArrowLeft className="h-4 w-4" />
                 <span className="sr-only">Go back</span>

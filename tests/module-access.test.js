@@ -4,6 +4,7 @@ const {
   ACCESS_VERSION,
   ACCESS_PRESETS,
   MODULE_IDS,
+  MODULE_OPTIONS,
   can,
   canAccessRoute,
   canPerformOperation,
@@ -50,11 +51,16 @@ test('access levels enforce view, operate, and manage boundaries', () => {
   assert.equal(canPerformOperation(approver, 'openRegisterSession'), false);
 
   const stockOperator = staff({ inventory: 'operate' });
+  assert.equal(canAccessRoute(stockOperator, '/stock/agent'), true);
+  assert.equal(canPerformOperation(stockOperator, 'getStockAgentReports'), true);
+  assert.equal(canPerformOperation(stockOperator, 'getStockAgentSetup'), true);
+  assert.equal(canPerformOperation(stockOperator, 'reconcileProductBatches'), false);
   assert.equal(canPerformOperation(stockOperator, 'printAuditSheets'), true);
   assert.equal(canPerformOperation(stockOperator, 'approveAudit'), false);
   const stockManager = staff({ inventory: 'manage' });
   assert.equal(canPerformOperation(stockManager, 'approveAudit'), true);
   assert.equal(canPerformOperation(stockManager, 'rejectAudit'), true);
+  assert.equal(canPerformOperation(stockManager, 'reconcileProductBatches'), true);
 });
 
 test('embedded dependencies permit lookup but not module navigation or mutation', () => {
@@ -78,7 +84,7 @@ test('reports is read-only and unknown routes and operations fail closed', () =>
 
 test('owner receives every module and protected settings regardless of stored grants', () => {
   const owner = staff({}, { isOwner: true, accessPreset: 'owner' });
-  assert.equal(getUiSections(owner).length, 8);
+  assert.equal(getUiSections(owner).length, MODULE_OPTIONS.length);
   assert.equal(canAccessRoute(owner, '/productStore'), true);
   assert.equal(canPerformOperation(owner, 'updateWholeSaler'), true);
   assert.deepEqual(owner.moduleAccess, ACCESS_PRESETS.owner.moduleAccess);
@@ -90,4 +96,22 @@ test('legacy roles receive conservative effective access during migration compat
   assert.equal(hasModuleLevel(legacy, MODULE_IDS.BOOKKEEPING, 'manage'), true);
   assert.equal(hasModuleLevel(legacy, MODULE_IDS.REPORTS, 'view'), true);
   assert.equal(canPerformOperation(legacy, 'approveReconciliationCase'), true);
+});
+
+test('register review requires manager Staff/Admin access and is independent of cashier privileges', () => {
+  for (const actor of [staff({ pos: 'manage' }), staff({ bookkeeping: 'manage' }), staff({ inventory: 'manage' }), staff({ staff_admin: 'view' })]) {
+    assert.equal(can(actor, 'register:review'), false);
+    assert.equal(canPerformOperation(actor, 'getPendingRegisterClosures'), false);
+    assert.equal(canPerformOperation(actor, 'approveRegisterClose'), false);
+    assert.equal(canPerformOperation(actor, 'rejectRegisterClose'), false);
+  }
+  for (const actor of [staff({ staff_admin: 'operate' }), staff({ staff_admin: 'manage' }), staff({}, { isOwner: true })]) {
+    assert.equal(can(actor, 'register:review'), true);
+    assert.equal(canPerformOperation(actor, 'getPendingRegisterClosures'), true);
+    assert.equal(canPerformOperation(actor, 'approveRegisterClose'), true);
+    assert.equal(canPerformOperation(actor, 'rejectRegisterClose'), true);
+    assert.equal(canPerformOperation(actor, 'getRegisterSessionHistory'), true);
+    assert.equal(canAccessRoute(actor, '/cashier/shifts'), true);
+    assert.ok(getUiSections(actor).some((section) => section.links.some((link) => link.pageLink === '/cashier/shifts')));
+  }
 });

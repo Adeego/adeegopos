@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ScrollArea } from '@/components/ui/scroll-area';
 import Link from 'next/link'
+import { Button } from '@/components/ui/button'
 import {
     ResponsiveContainer,
     Line,
@@ -16,7 +17,7 @@ import {
     AreaChart,
 } from 'recharts'
 
-export default function ProductSales({ saleItems = [] }) {
+export default function ProductSales({ saleItems = [], loading = false, error = '', onRetry }) {
     const currencyFormatter = useMemo(() => {
         return new Intl.NumberFormat('en-KE', {
             style: 'currency',
@@ -28,13 +29,16 @@ export default function ProductSales({ saleItems = [] }) {
     const chartData = useMemo(() => {
         const groupedByDate = saleItems.reduce((acc, saleItem) => {
             if (!saleItem.createdAt) return acc;
+            const createdAt = new Date(saleItem.createdAt);
+            if (Number.isNaN(createdAt.getTime())) return acc;
 
-            const dateKey = new Date(saleItem.createdAt).toLocaleDateString('en-GB', {
+            const dateKey = createdAt.toLocaleDateString('en-GB', {
+                timeZone: 'Africa/Nairobi',
                 day: 'numeric',
                 month: 'short',
                 year: 'numeric',
             });
-            const sortKey = new Date(saleItem.createdAt).toISOString().split('T')[0];
+            const sortKey = createdAt.getTime();
 
             if (!acc[dateKey]) {
                 acc[dateKey] = {
@@ -52,7 +56,7 @@ export default function ProductSales({ saleItems = [] }) {
             return acc;
         }, {});
 
-        return Object.values(groupedByDate).sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+        return Object.values(groupedByDate).sort((a, b) => a.sortKey - b.sortKey);
     }, [saleItems]);
 
     const sortedSaleItems = useMemo(() => {
@@ -67,11 +71,20 @@ export default function ProductSales({ saleItems = [] }) {
         <Card className="shadow-lg overflow-hidden hover:shadow-xl border transition-shadow duration-300">
             <CardHeader className="bg-gray-50">
                 <CardTitle className="text-2xl font-bold text-gray-800">Product Sales</CardTitle>
-                <CardDescription className="text-sm text-gray-600">Product sales over time</CardDescription>
+                <CardDescription className="text-sm text-gray-600">All recorded product sales, net of returns</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-6 p-6">
                 <div className="h-[280px] rounded-md border border-gray-200 bg-white p-4">
-                    {chartData.length > 0 ? (
+                    {loading ? (
+                        <div className="flex h-full items-center justify-center text-sm text-gray-500" role="status">
+                            Loading product sales…
+                        </div>
+                    ) : error ? (
+                        <div className="flex h-full flex-col items-center justify-center gap-3 text-sm" role="alert">
+                            <p className="text-red-600">{error}</p>
+                            {onRetry && <Button variant="outline" onClick={onRetry}>Retry</Button>}
+                        </div>
+                    ) : chartData.length > 0 ? (
                         <ResponsiveContainer width="100%" height="100%">
                             <AreaChart data={chartData}>
                                 <defs>
@@ -88,8 +101,8 @@ export default function ProductSales({ saleItems = [] }) {
                                 />
                                 <Tooltip
                                     formatter={(value, name) => {
-                                        if (name === 'totalSales') return currencyFormatter.format(Number(value || 0));
-                                        if (name === 'totalQuantity') return `${Number(value || 0)} units`;
+                                        if (name === 'Total Sales') return currencyFormatter.format(Number(value || 0));
+                                        if (name === 'Quantity') return `${Number(value || 0)} units`;
                                         return value;
                                     }}
                                     labelFormatter={(label) => `Date: ${label}`}
@@ -114,12 +127,12 @@ export default function ProductSales({ saleItems = [] }) {
                         </ResponsiveContainer>
                     ) : (
                         <div className="flex h-full items-center justify-center text-sm text-gray-500">
-                            No product sales found for the last 30 days.
+                            {saleItems.length > 0 ? 'No dated sales available to chart.' : 'No recorded sales for this product.'}
                         </div>
                     )}
                 </div>
 
-                <ScrollArea className="h-[420px] rounded-md border border-gray-200">
+                {!loading && !error && <ScrollArea className="h-[420px] rounded-md border border-gray-200">
                     <Table>
                         <TableHeader>
                             <TableRow className="bg-gray-50">
@@ -137,6 +150,7 @@ export default function ProductSales({ saleItems = [] }) {
                                     <TableCell>
                                         {saleItem.createdAt
                                             ? new Date(saleItem.createdAt).toLocaleDateString('en-GB', {
+                                                timeZone: 'Africa/Nairobi',
                                                 day: 'numeric',
                                                 month: 'short',
                                                 year: 'numeric',
@@ -159,7 +173,7 @@ export default function ProductSales({ saleItems = [] }) {
                             ))}
                         </TableBody>
                     </Table>
-                </ScrollArea>
+                </ScrollArea>}
             </CardContent>
         </Card>
     );

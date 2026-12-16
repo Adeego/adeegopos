@@ -1,3 +1,4 @@
+const { runRegisterWrite, hasRegisterWriteRunner } = require('./registerWriteGuard');
 const { printReceipt } = require('./printerService');
 const {
   getCurrentCustomerId,
@@ -759,5 +760,11 @@ module.exports = {
   getTodaySalesByPaidStatus,
   getUnpaidSalesBeforeToday,
   getPendingSalesByMonth,
-  updateSalePaidStatus,
+  updateSalePaidStatus: async (db, payload, actor) => {
+    try {
+      if (!hasRegisterWriteRunner(db)) return await updateSalePaidStatus(db, payload, actor);
+      const sale = await db.get(typeof payload === 'string' ? payload : payload.saleId);
+      return await runRegisterWrite(db, sale.storeNo, () => updateSalePaidStatus(db, payload, actor));
+    } catch (error) { return { success: false, error: error.message }; }
+  },
 };

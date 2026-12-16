@@ -7,6 +7,7 @@ const saleService = require('./services/saleService')
 const supplierService = require('./services/supplierService')
 const accountService = require('./services/finance/accountService')
 const expenseService = require('./services/finance/expenseService')
+const mpesaSmsService = require('./services/finance/mpesaSmsService')
 const transactionService = require('./services/finance/transactionService')
 const dashboardService = require('./services/dashboardService')
 const financeReport = require('./services/finance/financeReportService')
@@ -16,16 +17,17 @@ const message = require('./services/messageService')
 const expenseType = require('./services/finance/expenseTypeService')
 const aiAnalysis = require('./services/aiAnalysisService')
 const aiAssistant = require('./services/aiAssistant')
-const { updateTelegramBotStoreNo } = require('./services/aiAssistant/telegramBot')
 const printerService = require('./services/printerService')
 const subscriptionService = require('./services/subscriptionService')
 const growthService = require('./services/growthService')
+const shawarmaService = require('./services/shawarmaService')
 const stockAuditService = require('./services/stockAuditService')
+const stockAgentService = require('./services/stockAgentService')
 const reconciliationService = require('./services/reconciliationService')
 const registerSessionService = require('./services/registerSessionService')
 const openaiAuth = require('./services/openaiAuth')
 const reminderService = require('./services/reminderService')
-const { acquireRegisterShift, assertRegisterShiftLock, getRegisterShiftControl, getSyncStatus, releaseRegisterShift, syncRegisterSessionFromCentral, takeOverRegisterShift, verifyRetainedStaffCredential } = require('./pouchSync')
+const { acquireRegisterShift, recoverRegisterShift, runRegisterOperation, syncRegisterStoreFromCentral, getRegisterShiftControl, getSyncStatus, releaseRegisterShift, syncRegisterSessionFromCentral, takeOverRegisterShift, verifyRetainedStaffCredential } = require('./pouchSync')
 const {
   can,
   getStaffRoles,
@@ -258,11 +260,6 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
     return aiAssistant.clearConversation(sessionId);
   });
 
-  // Forward storeNo changes to Telegram bot
-  ipcMain.on('send-storeNo', (event, storeNo) => {
-    updateTelegramBotStoreNo(storeNo);
-  });
-
   ipcMain.handle('message', async(event, sms, ...args) => {
     const authenticatedStaff = await getAuthenticatedStaff();
     const requestedStoreNo = sms === 'getAllMessages' ? args[0] : args[0]?.storeNo;
@@ -281,7 +278,7 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
 
   ipcMain.handle('realm-operation', async (event, operation, ...args) => {
     console.log(`[IPC] realm-operation called: ${operation}`);
-    const authenticatedStaff = await getAuthenticatedStaff();
+    let authenticatedStaff = await getAuthenticatedStaff();
     const isBootstrapOperation = !authenticatedStaff && (
       operation === 'createWholeSaler'
       || (operation === 'createStaff' && getStaffRoles(args[0]).includes('admin'))
@@ -292,7 +289,16 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
         return unauthorized(`operation "${operation}"`);
       }
     }
+    const executeOperation = async () => {
     switch (operation) {
+      case 'getShawarmaSettings':
+      case 'getShawarmaDashboard':
+      case 'saveShawarmaMenu':
+      case 'saveShawarmaTargets': {
+        const payload = args[0] || {};
+        if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('accessing another store Shawarma section');
+        return shawarmaService[operation](db, payload, authenticatedStaff);
+      }
       case 'createCustomer':
         return customerService.createCustomer(db, args[0]);
       case 'updateCustomer':
@@ -335,8 +341,16 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
         return productService.archiveProduct(db, args[0]);
       case 'getExpiringProducts':
         return productService.getExpiringProducts(db, args[0], args[1]);
+      case 'getStockAgentReports':
+        if (!canUseStore(authenticatedStaff, args[0])) return unauthorized('viewing another store stock-agent reports');
+        return stockAgentService.getStockAgentReports(db, args[0], args[1]);
+      case 'getStockAgentSetup':
+        if (!canUseStore(authenticatedStaff, args[0])) return unauthorized('viewing another store stock-agent setup');
+        return stockAgentService.getStockAgentSetup(db, args[0]);
       case 'removeBatch':
         return productService.removeBatch(db, args[0], args[1]);
+      case 'reconcileProductBatches':
+        return productService.reconcileProductBatches(db, args[0], args[1], authenticatedStaff);
       case 'restockProducts':
         {
           const payload = Array.isArray(args[0]) ? { products: args[0], storeNo: authenticatedStaff.storeNo } : args[0];
@@ -421,6 +435,31 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
         return expenseService.updateExpense(db, args[0]);
       case 'archiveExpense':
         return expenseService.archiveExpense(db, args[0]);
+      case 'getMpesaSmsLedger': {
+        const targetStore = args[0];
+        if (!canUseStore(authenticatedStaff, targetStore)) return unauthorized('viewing M-Pesa SMS ledger for another store');
+        return mpesaSmsService.getMpesaSmsLedger(db, targetStore, args[1] || {});
+      }
+      case 'getMpesaSmsRules': {
+        const targetStore = args[0];
+        if (!canUseStore(authenticatedStaff, targetStore)) return unauthorized('viewing M-Pesa SMS rules for another store');
+        return mpesaSmsService.getMpesaSmsRules(db, targetStore);
+      }
+      case 'updateMpesaSmsCategory': {
+        const payload = args[0] || {};
+        if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('categorizing M-Pesa SMS for another store');
+        return mpesaSmsService.updateMpesaSmsCategory(db, authenticatedStaff.storeNo, payload, authenticatedStaff);
+      }
+      case 'postMpesaSmsAsExpense': {
+        const payload = args[0] || {};
+        if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('posting M-Pesa expense for another store');
+        return mpesaSmsService.postMpesaSmsAsExpense(db, authenticatedStaff.storeNo, payload, authenticatedStaff);
+      }
+      case 'deleteMpesaSmsRule': {
+        const payload = typeof args[0] === 'object' ? (args[0] || {}) : { storeNo: args[0], ruleId: args[1] };
+        if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('deleting M-Pesa SMS rules for another store');
+        return mpesaSmsService.deleteMpesaSmsRule(db, authenticatedStaff.storeNo, payload.ruleId);
+      }
       case 'createTransaction':
         return transactionService.createTransaction(db, { ...(args[0] || {}), storeNo: authenticatedStaff.storeNo }, authenticatedStaff);
       case 'getAllTransactions':
@@ -506,14 +545,9 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
       case 'getRegisterSession':
         {
           if (!canUseStore(authenticatedStaff, args[0])) return unauthorized('viewing a register shift for another store');
-          let status = await registerSessionService.getRegisterSession(db, args[0], args[1], authenticatedStaff);
-          if (!status.success || status.activeSession) return status;
-
-          const centralControl = await getRegisterShiftControl(args[0]).catch(() => null);
-          if (centralControl?.status !== 'open') return status;
-
-          await syncRegisterSessionFromCentral(db, centralControl.sessionId).catch(() => null);
-          status = await registerSessionService.getRegisterSession(db, args[0], args[1], authenticatedStaff);
+          const centralControl = await recoverRegisterShift(db, args[0]).catch(() => getRegisterShiftControl(args[0]).catch(() => null));
+          if (centralControl?.sessionId) await syncRegisterSessionFromCentral(db, centralControl.sessionId).catch(() => null);
+          const status = await registerSessionService.getRegisterSession(db, args[0], args[1], authenticatedStaff);
           return { ...status, centralControl };
         }
       case 'getRegisterSessionHistory':
@@ -576,39 +610,35 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
           }
           return registerSessionService.takeOverRegisterSession(db, payload, authenticatedStaff);
         }
+      case 'previewRegisterClose':
+        {
+          const payload = args[0] || {};
+          if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('checking a shift for another store');
+          return registerSessionService.previewRegisterClose(db, payload, authenticatedStaff);
+        }
+      case 'updateRegisterSettings':
+        {
+          const payload = args[0] || {};
+          if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('changing register settings for another store');
+          return registerSessionService.updateRegisterSettings(db, payload, authenticatedStaff);
+        }
       case 'closeRegisterSession':
         {
           const payload = args[0] || {};
           if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('closing a shift for another store');
-          try {
-            await assertRegisterShiftLock(payload.storeNo, payload.sessionId, authenticatedStaff._id);
-          } catch (error) {
-            const localSession = await db.get(payload.sessionId).catch(() => null);
-            if (localSession?.status !== 'open' || (localSession.openedBy?.id && localSession.openedBy.id !== authenticatedStaff._id)) {
-              return { success: false, error: error.message };
-            }
-            const claimed = await acquireRegisterShift(payload.storeNo, {
-              id: authenticatedStaff._id,
-              name: `${authenticatedStaff.firstName || ''} ${authenticatedStaff.lastName || ''}`.trim(),
-            }, payload.sessionId).catch((claimError) => ({ success: false, error: claimError.message }));
-            if (!claimed.success) return claimed;
-          }
-          let approvalActor = null;
-          if (payload.managerPhone || payload.managerPasscode) {
-            const approval = await staffService.signInStaff(db, payload.managerPhone, payload.managerPasscode, payload.storeNo);
-            if (!approval.success) return { success: false, error: 'Invalid manager approval credentials.' };
-            approvalActor = approval.staff;
-          }
-          const closed = await registerSessionService.closeRegisterSession(db, payload, authenticatedStaff, approvalActor);
-          if (closed.success) {
-            try {
-              await releaseRegisterShift(payload.storeNo, payload.sessionId, closed.closedSession?.countedBalances);
-            } catch (error) {
-              closed.warning = `Shift closed locally, but the central lock still needs recovery: ${error.message}`;
-            }
-          }
-          return closed;
+          return registerSessionService.closeRegisterSession(db, payload, authenticatedStaff);
         }
+      case 'getPendingRegisterClosures':
+        {
+          const payload = args[0] || {};
+          if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('reviewing another store');
+          await syncRegisterStoreFromCentral(db, payload.storeNo);
+          return registerSessionService.getPendingRegisterClosures(db, payload, await getAuthenticatedStaff());
+        }
+      case 'approveRegisterClose':
+        return registerSessionService.approveRegisterClose(db, args[0], authenticatedStaff);
+      case 'rejectRegisterClose':
+        return registerSessionService.rejectRegisterClose(db, args[0], authenticatedStaff);
       case 'incomeStatement':
         return financeReport.incomeStatement(db, args[0], args[1], args[2]);
       case 'getMonthlyProfitLoss':
@@ -757,6 +787,57 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
       
       default:
         throw new Error(`Unknown operation: ${operation}`);
+    }
+    };
+    const executeSecuredOperation = async () => {
+      // The lease pulls central revisions, including staff revocations, before executing.
+      authenticatedStaff = await getAuthenticatedStaff();
+      if (!authenticatedStaff || !isOperationAllowed(authenticatedStaff, operation)) return unauthorized(`operation "${operation}"`);
+      return executeOperation();
+    };
+    try {
+      const lifecycle = ['openRegisterSession', 'takeOverRegisterSession', 'previewRegisterClose', 'closeRegisterSession', 'approveRegisterClose', 'rejectRegisterClose', 'updateRegisterSettings'];
+      if (lifecycle.includes(operation)) {
+        const payload = args[0] || {};
+        if (!canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('changing a shift for another store');
+        const review = ['approveRegisterClose', 'rejectRegisterClose'].includes(operation);
+        return await runRegisterOperation(db, {
+          storeNo: payload.storeNo, sessionId: ['openRegisterSession', 'updateRegisterSettings'].includes(operation) ? undefined : payload.sessionId,
+          actorId: authenticatedStaff._id,
+          requireOwner: ['previewRegisterClose', 'closeRegisterSession'].includes(operation),
+          statuses: operation === 'updateRegisterSettings' ? ['closed', 'open', 'pending_approval'] : review ? ['pending_approval'] : operation === 'openRegisterSession' ? ['closed', 'open'] : operation === 'closeRegisterSession' ? ['open', 'closing'] : ['open'],
+        }, executeSecuredOperation);
+      }
+      const registerWrites = ['createSale', 'updateSalePaidStatus', 'archiveSale', 'createExpense', 'updateExpense', 'archiveExpense', 'postMpesaSmsAsExpense', 'createTransaction', 'updateTransaction', 'archiveTransaction', 'approveReconciliationCase', 'updateAccount', 'archiveAccount'];
+      if (registerWrites.includes(operation)) {
+        let payload = typeof args[0] === 'object' ? args[0] : {};
+        const id = typeof args[0] === 'string' ? args[0] : payload.saleId || payload._id;
+        const existing = id ? await db.get(id).catch((error) => error.status === 404 ? null : Promise.reject(error)) : null;
+        if (existing && !canUseStore(authenticatedStaff, existing.storeNo)) return unauthorized('changing another store record');
+        payload = { ...(existing || {}), ...payload };
+        let touchesRegister = ['createSale', 'updateSalePaidStatus', 'archiveSale'].includes(operation);
+        if (operation === 'postMpesaSmsAsExpense' && !payload.accountId) {
+          const defaultMpesaAccount = await mpesaSmsService.resolveMpesaAccount(db, authenticatedStaff.storeNo);
+          if (defaultMpesaAccount?._id) payload.accountId = defaultMpesaAccount._id;
+        }
+        if (operation === 'approveReconciliationCase') {
+          touchesRegister = payload.sourceType === 'sale';
+          const source = payload.sourceId ? await db.get(payload.sourceId) : {};
+          payload = { ...source, ...(payload.payload?.replacement || {}), ...payload, accountIds: (payload.impactPreview?.accountDeltas || []).map((row) => row.accountId || row.entityId) };
+        }
+        const accountIds = [payload.accountId, payload.from, payload.to, existing?.accountId, existing?.from, existing?.to, ...(payload.accountIds || []), ...(payload.type === 'account' ? [payload._id] : [])].filter(Boolean);
+        for (const accountId of accountIds) {
+          const account = await db.get(accountId).catch((error) => error.status === 404 ? null : Promise.reject(error));
+          if (account?.accountType === 'Cashier') touchesRegister = true;
+        }
+        if (touchesRegister) {
+          if (payload.storeNo && !canUseStore(authenticatedStaff, payload.storeNo)) return unauthorized('changing another store register');
+          return await runRegisterOperation(db, { storeNo: authenticatedStaff.storeNo, statuses: ['open'] }, executeSecuredOperation);
+        }
+      }
+      return await executeOperation();
+    } catch (error) {
+      return { success: false, error: error.status === 409 ? 'Another register operation is in progress. Refresh and retry.' : error.message };
     }
   });
 }

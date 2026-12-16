@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import { useRouter } from 'next/router'
 import ViewProduct from '@/components/productComps/viewProduct';
 import EditProduct from '@/components/productComps/editProduct';
@@ -14,64 +14,54 @@ export default function ProductDetails() {
     const {id} = router.query
     const store = useWsinfoStore((state) => state.wsinfo);
     const staff = useStaffStore((state) => state.staff);
-    const [storeNo, setStoreNo] = useState('');
+    const storeNo = store?.storeNo || '';
+    const [salesLoading, setSalesLoading] = useState(true);
+    const [salesError, setSalesError] = useState('');
+    const [salesRefresh, setSalesRefresh] = useState(0);
     const canWriteProducts = can(staff, 'product:write');
 
-    useEffect(() => {
-      if (store && store.storeNo) {
-        setStoreNo(store.storeNo);
-      }
-    }, [store]);
-
-    useEffect(() => {
-      if (id && storeNo) {
-        fetchSelectedProduct();
-        fetchProductSales();
+    const fetchSelectedProduct = useCallback(async () => {
+      if (!id || !storeNo) return;
+      try {
+        const result = await window.electronAPI.realmOperation('getProductById', id);
+        if (result.success) {
+          setProduct(result.product);
+        } else {
+          console.error('Failed to fetch product:', result.error);
+        }
+      } catch (error) {
+        console.error('Error fetching product:', error);
       }
     }, [id, storeNo]);
 
-    const fetchSelectedProduct = async () => {
-        // if (!storeNo) return;
+    useEffect(() => {
+      setProduct(null);
+      fetchSelectedProduct();
+    }, [fetchSelectedProduct]);
+
+    useEffect(() => {
+      let cancelled = false;
+      setSaleItems([]);
+      setSalesError('');
+      setSalesLoading(true);
+      if (!id || !storeNo) return;
+
+      const loadSales = async () => {
         try {
-          const result = await window.electronAPI.realmOperation('getProductById', id);
-          if (result.success) {
-            setProduct(result.product);
-          } else {
-            console.error('Failed to fetch product:', result.error);
-          }
+          const result = await window.electronAPI.realmOperation('getSaleItemsByProductId', id, storeNo);
+          if (!result.success) throw new Error(result.error || 'Unable to load product sales.');
+          if (!cancelled) setSaleItems(result.saleItems || []);
         } catch (error) {
-          console.error('Error fetching product:', error);
+          if (!cancelled) setSalesError(error.message || 'Unable to load product sales.');
+        } finally {
+          if (!cancelled) setSalesLoading(false);
         }
-    }
+      };
+      loadSales();
+      return () => { cancelled = true; };
+    }, [id, storeNo, salesRefresh]);
 
-    const fetchProductSales = async () => {
-      // if (!storeNo) return;
-      const startDate = new Date(new Date().setDate(new Date().getDate() - 30));
-      const endDate = new Date();
-      try {
-        const result = await window.electronAPI.realmOperation('getSaleItemsByProductId', id, storeNo);
-        if (result.success) {
-          setSaleItems(result.saleItems);
-        } else {
-          console.error('Failed to fetch sales items:', result.error);
-        }
-      } catch (error) {
-        console.error('Error fetching sales items:', error);
-      }
-    }
-
-    const handleSaleItems = async () => {
-      if (!storeNo) return;
-      try {
-        const result = await window.electronAPI.realmOperation('getSaleItemsByProductId', id, storeNo);
-        if (result.success) {
-          setSaleItems(result.saleItems);
-          console.log(result);
-        }
-      } catch (error) {
-        console.error(error);
-      }
-    }
+    const fetchProductSales = () => setSalesRefresh(value => value + 1);
 
     const handleArchiveProduct = async () => {
       if (!canWriteProducts) return;
@@ -111,7 +101,8 @@ export default function ProductDetails() {
           fetchSelectedProduct={fetchSelectedProduct} 
           saleItems={saleItems} 
           fetchProductSales={fetchProductSales}
-          handleSaleItems={handleSaleItems}
+          salesLoading={salesLoading}
+          salesError={salesError}
           handleArchiveProduct={handleArchiveProduct}
           handleEditState={handleEditState}
           canWriteProducts={canWriteProducts}

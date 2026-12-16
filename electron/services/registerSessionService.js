@@ -19,6 +19,7 @@ const REGISTER_SESSIONS_INDEX = ['register-sessions', 'register-sessions-index']
 const REGISTER_SALES_INDEX = ['register-sales', 'register-sales-index'];
 const REGISTER_PAID_SALES_INDEX = ['register-paid-sales', 'register-paid-sales-index'];
 const REGISTER_DATED_SESSIONS_INDEX = ['register-closed-sessions', 'register-closed-sessions-index'];
+const DEFAULT_COMBINED_SHORTAGE_TOLERANCE = 100;
 const registerIndexPromises = new WeakMap();
 
 function ensureRegisterIndexes(db) {
@@ -103,6 +104,85 @@ function normalizeCountedBalances(input = {}, fallback = {}) {
     mpesa,
     total: roundCurrency(cash + mpesa),
   };
+}
+
+function subtractBalances(left = {}, right = {}) {
+  return normalizeCountedBalances({
+    cash: roundCurrency(toNumber(left.cash) - toNumber(right.cash)),
+    mpesa: roundCurrency(toNumber(left.mpesa) - toNumber(right.mpesa)),
+  });
+}
+
+function registerSettingsId(storeNo) {
+  return `${storeNo}:register-settings`;
+}
+
+function normalizeRegisterSettings(settings = {}, storeNo = '') {
+  const tolerance = Math.max(0, roundCurrency(
+    settings.combinedShortageTolerance ?? DEFAULT_COMBINED_SHORTAGE_TOLERANCE,
+  ));
+  return {
+    _id: settings._id || registerSettingsId(storeNo),
+    type: 'register-settings',
+    state: 'Active',
+    storeNo: settings.storeNo || storeNo,
+    combinedShortageTolerance: tolerance,
+    updatedAt: settings.updatedAt || null,
+    updatedBy: settings.updatedBy || null,
+    changeHistory: Array.isArray(settings.changeHistory) ? settings.changeHistory : [],
+  };
+}
+
+async function getRegisterSettings(db, storeNo) {
+  const existing = await getIfExists(db, registerSettingsId(storeNo));
+  return normalizeRegisterSettings(existing || {}, storeNo);
+}
+
+function canConfigureRegister(actor) {
+  return Boolean(actor?.isOwner || actor?.accessPreset === 'manager');
+}
+
+function classifyVariance(variances, tolerance) {
+  const hasVariance = Math.abs(variances.cash) > 0.009 || Math.abs(variances.mpesa) > 0.009;
+  if (!hasVariance) return 'balanced';
+  if (variances.total <= 0.009 && variances.total >= -Math.abs(tolerance) - 0.009) return 'within_tolerance';
+  return 'approval_required';
+}
+
+function classifyStoredVariance(session, variances) {
+  if (session.varianceStatus) return session.varianceStatus;
+  if (session.combinedShortageToleranceApplied != null) {
+    return classifyVariance(variances, session.combinedShortageToleranceApplied);
+  }
+  return Math.abs(variances.cash) > 0.009 || Math.abs(variances.mpesa) > 0.009
+    ? 'approval_required'
+    : 'balanced';
+}
+
+function buildClosePreviewFingerprint({ expectedBalances, declaredBalances, reserveBalances, tolerance, unresolved, activityFingerprint, sessionRevision }) {
+  return JSON.stringify({
+    expectedBalances: normalizeCountedBalances(expectedBalances),
+    declaredBalances: normalizeCountedBalances(declaredBalances),
+    reserveBalances: normalizeCountedBalances(reserveBalances),
+    tolerance: roundCurrency(tolerance),
+    unresolvedSales: (unresolved || []).map((entry) => ({ saleId: entry.saleId, totalAmount: entry.totalAmount, paymentBreakdown: entry.paymentBreakdown })).sort((a, b) => a.saleId.localeCompare(b.saleId)),
+    activityFingerprint,
+    sessionRevision,
+  });
+}
+
+function buildClosingCalculation({ declaredBalances, reserveBalances, expectedBalances, tolerance }) {
+  const declared = normalizeCountedBalances(declaredBalances);
+  const reserves = normalizeCountedBalances(reserveBalances);
+  if (declared.cash < 0 || declared.mpesa < 0) throw new Error('Closing balances cannot be negative.');
+  if (reserves.cash < 0 || reserves.mpesa < 0) throw new Error('Reserve balances cannot be negative.');
+  if (reserves.cash > declared.cash || reserves.mpesa > declared.mpesa) {
+    throw new Error('A reserve cannot be greater than its physical closing balance.');
+  }
+  const countedBalances = subtractBalances(declared, reserves);
+  const variances = buildVariances(countedBalances, expectedBalances);
+  const varianceStatus = classifyVariance(variances, tolerance);
+  return { declaredBalances: declared, reserveBalances: reserves, countedBalances, variances, varianceStatus };
 }
 
 function buildVariances(countedBalances, expectedBalances) {
@@ -249,13 +329,13 @@ async function getActiveAccounts(db, storeNo) {
   return result.docs || [];
 }
 
-async function getOpenSession(db, storeNo) {
+async function getOpenSession(db, storeNo, statuses = ['open']) {
   const result = await db.find({
     selector: {
       type: 'register-session',
       state: 'Active',
       storeNo,
-      status: 'open',
+      status: { $in: statuses },
       openedAt: { $gte: '' },
     },
     use_index: REGISTER_DATED_SESSIONS_INDEX,
@@ -478,16 +558,16 @@ async function getUnpaidDeclarations(db, storeNo, session) {
   return (result.docs || [])
     .filter((sale) => {
       if (sale.paid === true || !isSessionMovement(sale, session) || !shouldIncludeSaleInMetrics(sale)) return false;
-      return getSalePaymentBreakdown(sale).some((payment) => normalizePaymentMethodLabel(payment.method) !== 'CREDIT');
+      return getSalePaymentBreakdown(sale).some((payment) => normalizePaymentMethodLabel(payment.method) !== 'CREDIT' && payment.amount > 0);
     })
     .map((sale) => ({
       saleId: sale._id,
       createdAt: sale.createdAt,
       customerId: sale.currentCustomerId || sale.customerId || null,
       servedBy: sale.servedBy || '',
-      totalAmount: roundCurrency(Math.abs(toNumber(sale.totalAmount))),
+      totalAmount: roundCurrency(getSalePaymentBreakdown(sale).filter((payment) => normalizePaymentMethodLabel(payment.method) !== 'CREDIT').reduce((sum, payment) => sum + payment.amount, 0)),
       paymentMethod: sale.paymentMethod,
-      paymentBreakdown: getSalePaymentBreakdown(sale),
+      paymentBreakdown: getSalePaymentBreakdown(sale).filter((payment) => normalizePaymentMethodLabel(payment.method) !== 'CREDIT'),
     }))
     .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 }
@@ -498,9 +578,10 @@ async function loadRegisterContext(db, storeNoInput) {
     throw new Error('storeNo is required');
   }
 
-  const [accounts, previousClosedSession] = await Promise.all([
+  const [accounts, previousClosedSession, registerSettings] = await Promise.all([
     getActiveAccounts(db, storeNo),
     getPreviousClosedSession(db, storeNo),
+    getRegisterSettings(db, storeNo),
   ]);
   const linkedAccounts = getLinkedAccounts(accounts, storeNo);
 
@@ -509,7 +590,9 @@ async function loadRegisterContext(db, storeNoInput) {
     accounts,
     linkedAccounts,
     previousClosedSession,
+    registerSettings,
     openingDefaults: buildOpeningDefaults(previousClosedSession, linkedAccounts),
+    openingReserves: normalizeCountedBalances(previousClosedSession?.reserveBalances),
     setupError: getSetupError(storeNo, linkedAccounts.cashAccount, linkedAccounts.mpesaAccount),
   };
 }
@@ -519,11 +602,12 @@ async function toSessionResponse(db, context, sessionDoc, options = {}) {
     return null;
   }
 
-  const blindActive = Boolean(options.blindActive && sessionDoc.status === 'open');
+  const frozen = ['closed', 'pending_approval', 'closing'].includes(sessionDoc.status);
+  const blindActive = Boolean(options.blindActive && !frozen);
   const openingBalances = normalizeCountedBalances(sessionDoc.openingBalances, sessionDoc.openingBalances);
   const movements = blindActive
     ? null
-    : sessionDoc.status === 'closed'
+    : frozen
     ? {
         cash: roundCurrency((sessionDoc.expectedBalances?.cash || 0) - openingBalances.cash),
         mpesa: roundCurrency((sessionDoc.expectedBalances?.mpesa || 0) - openingBalances.mpesa),
@@ -533,21 +617,33 @@ async function toSessionResponse(db, context, sessionDoc, options = {}) {
 
   const expectedBalances = blindActive
     ? null
-    : sessionDoc.status === 'closed'
+    : frozen
     ? normalizeCountedBalances(sessionDoc.expectedBalances, sessionDoc.expectedBalances)
     : buildExpectedBalances(openingBalances, movements);
   const countedBalances = normalizeCountedBalances(sessionDoc.countedBalances, sessionDoc.countedBalances);
+  const reserveBalances = normalizeCountedBalances(sessionDoc.reserveBalances);
+  const openingReserves = normalizeCountedBalances(sessionDoc.openingReserves);
+  const declaredBalances = sessionDoc.declaredBalances
+    ? normalizeCountedBalances(sessionDoc.declaredBalances)
+    : normalizeCountedBalances({
+        cash: countedBalances.cash + reserveBalances.cash,
+        mpesa: countedBalances.mpesa + reserveBalances.mpesa,
+      });
   const variances = blindActive
     ? null
-    : sessionDoc.status === 'closed' && sessionDoc.variances
+    : frozen && sessionDoc.variances
     ? normalizeCountedBalances(sessionDoc.variances, sessionDoc.variances)
     : buildVariances(countedBalances, expectedBalances);
-  const unpaidDeclarations = sessionDoc.status === 'closed'
+  const unpaidDeclarations = frozen
     ? (sessionDoc.unpaidDeclarations || [])
     : await getUnpaidDeclarations(db, context.storeNo, sessionDoc);
 
   return {
     ...sessionDoc,
+    adjustments: sessionDoc.adjustments || [],
+    takeoverHistory: sessionDoc.takeoverHistory || [],
+    reviewHistory: sessionDoc.reviewHistory || [],
+    submissionHistory: sessionDoc.submissionHistory || [],
     businessDate: sessionDoc.businessDate || toBusinessDateString(sessionDoc.openedAt || sessionDoc.createdAt),
     linkedAccountIds: {
       cash: sessionDoc.linkedAccountIds?.cash || context.linkedAccounts.cashAccount?._id || null,
@@ -562,13 +658,18 @@ async function toSessionResponse(db, context, sessionDoc, options = {}) {
     movements,
     expectedBalances,
     countedBalances,
+    declaredBalances,
+    reserveBalances,
+    openingReserves,
     variances,
+    varianceStatus: frozen ? classifyStoredVariance(sessionDoc, variances) : null,
+    combinedShortageToleranceApplied: sessionDoc.combinedShortageToleranceApplied ?? null,
     unpaidDeclarations,
   };
 }
 
 function redactLiveBalances(session, actor) {
-  if (!session || !actor) return session;
+  if (!session || !actor || session.status !== 'open') return session;
   return {
     ...session,
     movements: null,
@@ -597,11 +698,15 @@ async function buildRegisterStatus(db, context, activeSession, requestedSession 
 
   return {
     success: true,
-    activeSession: activeSessionResponse,
+    activeSession: activeSessionResponse?.status === 'open' ? activeSessionResponse : null,
+    pendingSession: activeSessionResponse && activeSessionResponse.status !== 'open' ? activeSessionResponse : null,
     session: requestedSessionResponse || activeSessionResponse,
     requestedSession: requestedSessionResponse,
     previousClosedSession: previousClosedSessionResponse,
     openingDefaults: context.openingDefaults,
+    openingReserves: context.openingReserves,
+    registerSettings: context.registerSettings,
+    canConfigureRegister: canConfigureRegister(actor),
     setupError: context.setupError,
   };
 }
@@ -613,7 +718,7 @@ async function getRegisterSession(db, storeNoInput, requestedRef = null, actor =
     if (!storeNo) throw new Error('storeNo is required');
     const [context, activeSession, requestedSession] = await Promise.all([
       loadRegisterContext(db, storeNo),
-      getOpenSession(db, storeNo),
+      getOpenSession(db, storeNo, ['open', 'pending_approval', 'closing']),
       getRequestedSession(db, storeNo, requestedRef),
     ]);
 
@@ -627,6 +732,11 @@ function toClosedSessionHistoryItem(session = {}) {
   const openingBalances = normalizeCountedBalances(session.openingBalances, session.openingBalances);
   const expectedBalances = normalizeCountedBalances(session.expectedBalances, session.expectedBalances);
   const countedBalances = normalizeCountedBalances(session.countedBalances, session.countedBalances);
+  const reserveBalances = normalizeCountedBalances(session.reserveBalances);
+  const openingReserves = normalizeCountedBalances(session.openingReserves);
+  const declaredBalances = session.declaredBalances
+    ? normalizeCountedBalances(session.declaredBalances)
+    : normalizeCountedBalances({ cash: countedBalances.cash + reserveBalances.cash, mpesa: countedBalances.mpesa + reserveBalances.mpesa });
   const variances = session.variances
     ? normalizeCountedBalances(session.variances, session.variances)
     : buildVariances(countedBalances, expectedBalances);
@@ -649,11 +759,20 @@ function toClosedSessionHistoryItem(session = {}) {
     originalOpenedBy: session.originalOpenedBy || null,
     closedBy: session.closedBy || null,
     exceptionApprovedBy: session.exceptionApprovedBy || null,
+    submittedBy: session.submittedBy || null,
+    submittedAt: session.submittedAt || null,
+    reviewHistory: session.reviewHistory || [],
+    submissionHistory: session.submissionHistory || [],
     openingBalances,
     movements,
     expectedBalances,
     countedBalances,
+    declaredBalances,
+    reserveBalances,
+    openingReserves,
     variances,
+    varianceStatus: classifyStoredVariance(session, variances),
+    combinedShortageToleranceApplied: session.combinedShortageToleranceApplied ?? null,
     closeSummary: session.closeSummary || null,
     unpaidDeclarations: Array.isArray(session.unpaidDeclarations) ? session.unpaidDeclarations : [],
     takeoverHistory: Array.isArray(session.takeoverHistory) ? session.takeoverHistory : [],
@@ -727,9 +846,9 @@ async function openRegisterSession(db, payload = {}, actor = null) {
       return { success: false, error: context.setupError };
     }
 
-    const existingOpenSession = await getOpenSession(db, context.storeNo);
+    const existingOpenSession = await getOpenSession(db, context.storeNo, ['open', 'pending_approval', 'closing']);
     if (existingOpenSession) {
-      return { success: false, error: 'A register session is already open for this store.' };
+      return { success: false, error: 'A register session is already open or awaiting review for this store.' };
     }
 
     if (!actor?._id) {
@@ -766,9 +885,14 @@ async function openRegisterSession(db, payload = {}, actor = null) {
         mpesa: context.linkedAccounts.mpesaAccount?._id || null,
       },
       openingBalances,
+      openingReserves: normalizeCountedBalances(context.openingReserves),
       expectedBalances: openingBalances,
       countedBalances: normalizeCountedBalances(),
+      declaredBalances: normalizeCountedBalances(),
+      reserveBalances: normalizeCountedBalances(context.openingReserves),
       variances: buildVariances(normalizeCountedBalances(), openingBalances),
+      varianceStatus: null,
+      combinedShortageToleranceApplied: null,
       transfer: null,
       closeSummary: null,
       notes: payload.notes || '',
@@ -817,100 +941,288 @@ function getActorId(actor = {}) {
   return actor?._id || actor?.id || null;
 }
 
-async function reconcileRegisterAccount(db, { account, actualBalance, session, actor, approvedBy, sourceKey, now }) {
-  const delta = roundCurrency(actualBalance - toNumber(account.balance));
-  if (!delta) return null;
-  const adjustment = {
-    _id: `${session._id}:balance-adjustment:${sourceKey}`,
-    type: 'register-adjustment', state: 'Active', status: 'posted', storeNo: session.storeNo,
-    registerSessionId: session._id, accountId: account._id, source: sourceKey,
-    previousBalance: roundCurrency(account.balance), actualBalance, delta,
-    reason: 'Approved shift closing variance reconciliation',
-    createdBy: buildActorReference(actor), approvedBy: buildActorReference(approvedBy),
-    createdAt: now, updatedAt: now,
-  };
-  await db.put(adjustment);
-  await applyEntityBalanceDelta(db, 'account', account._id, delta);
-  await recordLedgerEntry(db, {
-    _id: `${adjustment._id}:ledger`, storeNo: session.storeNo,
-    entityType: 'account', entityId: account._id, bucket: 'account_balance', delta,
-    description: adjustment.reason, sourceDocType: 'register-adjustment', sourceDocId: adjustment._id,
-    date: now, metadata: { registerSessionId: session._id, approvedBy: adjustment.approvedBy },
-  });
-  const accountCode = sourceKey === 'cash' ? '1110' : '1120';
-  const accountName = sourceKey === 'cash' ? 'Cash' : 'M-Pesa';
-  const offset = { accountCode: '5295', accountName: 'Cash Over/Short' };
-  const accountLine = { accountCode, accountName, debit: delta > 0 ? Math.abs(delta) : 0, credit: delta < 0 ? Math.abs(delta) : 0, entityType: 'account', entityId: account._id };
-  const offsetLine = { ...offset, debit: delta < 0 ? Math.abs(delta) : 0, credit: delta > 0 ? Math.abs(delta) : 0 };
+async function reconcileRegisterAccount(db, { account, actualBalance, session, actor, approvedBy, sourceKey, now, reason }) {
+  const id = `${session._id}:balance-adjustment:${sourceKey}`;
+  let adjustment = await getIfExists(db, id);
+  if (!adjustment) {
+    const delta = roundCurrency(actualBalance - toNumber(account.balance));
+    if (!delta) return null;
+    adjustment = {
+      _id: id, type: 'register-adjustment', state: 'Active', status: 'posting', storeNo: session.storeNo,
+      registerSessionId: session._id, accountId: account._id, source: sourceKey,
+      previousBalance: roundCurrency(account.balance), actualBalance, delta,
+      reason, createdBy: buildActorReference(actor), approvedBy: buildActorReference(approvedBy),
+      createdAt: now, updatedAt: now,
+    };
+    const saved = await db.put(adjustment);
+    adjustment._rev = saved.rev;
+  }
+  if (adjustment.status === 'posted') return adjustment;
+  const currentAccount = await db.get(account._id);
+  if (currentAccount.lastRegisterAdjustmentId !== id) {
+    if (roundCurrency(currentAccount.balance) !== adjustment.previousBalance) {
+      throw new Error('Register account changed during closing. Retry after reconciliation.');
+    }
+    await db.put({ ...currentAccount, balance: adjustment.actualBalance, lastRegisterAdjustmentId: id, updatedAt: now });
+  }
+  if (!await getIfExists(db, `${id}:ledger`)) {
+    await recordLedgerEntry(db, {
+      _id: `${id}:ledger`, storeNo: session.storeNo, entityType: 'account', entityId: account._id,
+      bucket: 'account_balance', delta: adjustment.delta, description: adjustment.reason,
+      sourceDocType: 'register-adjustment', sourceDocId: id, date: adjustment.createdAt,
+      metadata: { registerSessionId: session._id, approvedBy: adjustment.approvedBy },
+    });
+  }
+  const delta = adjustment.delta;
   await putJournalEntry(db, {
-    storeNo: session.storeNo, sourceDocType: 'register-adjustment', sourceDocId: adjustment._id,
-    description: adjustment.reason, date: now, lines: [accountLine, offsetLine],
+    storeNo: session.storeNo, sourceDocType: 'register-adjustment', sourceDocId: id,
+    description: adjustment.reason, date: adjustment.createdAt,
+    lines: [
+      { accountCode: sourceKey === 'cash' ? '1110' : '1120', accountName: sourceKey === 'cash' ? 'Cash' : 'M-Pesa', debit: delta > 0 ? delta : 0, credit: delta < 0 ? -delta : 0, entityType: 'account', entityId: account._id },
+      { accountCode: '5295', accountName: 'Cash Over/Short', debit: delta < 0 ? -delta : 0, credit: delta > 0 ? delta : 0 },
+    ],
     metadata: { registerSessionId: session._id, approvedBy: adjustment.approvedBy },
   });
-  return adjustment;
+  const saved = await db.put({ ...adjustment, status: 'posted', updatedAt: now });
+  return { ...adjustment, status: 'posted', _rev: saved.rev };
 }
 
-async function closeRegisterSession(db, payload = {}, actor = null, approvalActor = null) {
+async function getActivityFingerprint(db, storeNo, sessionId) {
+  const docs = await findAll(db, {
+    selector: { storeNo, type: { $in: ['sale', 'sale-payment', 'transaction', 'expense'] },
+      $or: [{ registerSessionId: sessionId }, { paidRegisterSessionId: sessionId }] },
+  });
+  return JSON.stringify(docs.docs.map((doc) => [doc._id, doc._rev]).sort((a, b) => a[0].localeCompare(b[0])));
+}
+
+function closeFingerprint(calculation) {
+  return buildClosePreviewFingerprint({ ...calculation, sessionRevision: calculation.activeSession?._rev || calculation.sourceRevision, tolerance: calculation.context.registerSettings.combinedShortageTolerance });
+}
+
+async function saveSessionRevision(db, session) {
+  const saved = await db.put(session);
+  return { ...session, _rev: saved.rev };
+}
+
+async function updateRegisterSettings(db, payload = {}, actor = null) {
   try {
+    const storeNo = normalizeStoreNo(payload.storeNo);
+    if (!storeNo || String(actor?.storeNo) !== String(storeNo)) {
+      return { success: false, error: 'Register settings can only be changed for your store.' };
+    }
+    if (!canConfigureRegister(actor)) {
+      return { success: false, error: 'Only a Manager or Owner can change register settings.' };
+    }
     await ensureRegisterIndexes(db);
-    const context = await loadRegisterContext(db, payload.storeNo);
-    if (context.setupError) return { success: false, error: context.setupError };
-    const activeSession = await getOpenSession(db, context.storeNo);
-    const activeSessionError = assertActiveSession(activeSession, payload.sessionId);
-    if (activeSessionError) return { success: false, error: activeSessionError };
-    if (!actor || getActorId(actor) !== getActorId(activeSession.openedBy)) {
-      return { success: false, error: 'Only the assigned cashier can close this shift.' };
+    const busySession = await getOpenSession(db, storeNo, ['pending_approval', 'closing']);
+    if (busySession?.status === 'closing' || busySession?.approvalLock) return { success: false, error: 'Finish the closing or approval recovery before changing register tolerance.' };
+    const rawTolerance = Number(payload.combinedShortageTolerance);
+    if (!Number.isFinite(rawTolerance) || rawTolerance < 0) {
+      return { success: false, error: 'Combined shortage tolerance must be a non-negative amount.' };
     }
-
-    const countedBalances = normalizeCountedBalances(payload.countedBalances, activeSession.countedBalances);
-    if (countedBalances.cash < 0 || countedBalances.mpesa < 0) return { success: false, error: 'Closing balances cannot be negative.' };
-    const [movements, unresolved] = await Promise.all([
-      getSessionAccountMovements(db, context.storeNo, activeSession, context.linkedAccounts),
-      getUnpaidDeclarations(db, context.storeNo, activeSession),
-    ]);
-    const expectedBalances = buildExpectedBalances(activeSession.openingBalances, movements);
-    const variances = buildVariances(countedBalances, expectedBalances);
-    const declarationsById = new Map((payload.unpaidDeclarations || []).map((entry) => [entry.saleId, String(entry.reason || '').trim()]));
-    const unpaidDeclarations = unresolved.map((sale) => ({ ...sale, reason: declarationsById.get(sale.saleId) || '' }));
-    if (unpaidDeclarations.some((entry) => !entry.reason)) {
-      return { success: false, error: 'Every unpaid non-credit sale requires a closing declaration reason.' };
-    }
-
-    const hasVariance = Math.abs(variances.cash) > 0.009 || Math.abs(variances.mpesa) > 0.009;
-    const needsApproval = hasVariance || unpaidDeclarations.length > 0;
-    if (needsApproval) {
-      if (!approvalActor || !can(approvalActor, 'cashier:manage') || getActorId(approvalActor) === getActorId(actor) || String(approvalActor.storeNo) !== String(context.storeNo)) {
-        return { success: false, approvalRequired: true, error: 'A different POS manager must approve shortages, overages, or unpaid declarations.' };
-      }
-    }
-
+    const id = registerSettingsId(storeNo);
+    const current = await getIfExists(db, id);
     const now = new Date().toISOString();
-    let adjustments = [];
-    if (hasVariance) {
-      adjustments = await Promise.all([
-        reconcileRegisterAccount(db, { account: context.linkedAccounts.cashAccount, actualBalance: countedBalances.cash, session: activeSession, actor, approvedBy: approvalActor, sourceKey: 'cash', now }),
-        reconcileRegisterAccount(db, { account: context.linkedAccounts.mpesaAccount, actualBalance: countedBalances.mpesa, session: activeSession, actor, approvedBy: approvalActor, sourceKey: 'mpesa', now }),
-      ]);
-    }
-    const updatedSession = {
-      ...activeSession, status: 'closed', expectedBalances, countedBalances, variances,
-      unpaidDeclarations, exceptionApprovedBy: needsApproval ? buildActorReference(approvalActor) : null,
-      transfer: null, adjustments: adjustments.filter(Boolean),
-      closeSummary: { remainingDrawerCash: countedBalances.cash, remainingMpesa: countedBalances.mpesa },
-      notes: payload.notes ?? activeSession.notes ?? '', closedAt: now,
-      closedBy: buildActorReference(actor), updatedAt: now,
-    };
-    const closedSession = await putSession(db, updatedSession);
-    const closedContext = {
-      ...context,
-      previousClosedSession: closedSession,
-      openingDefaults: buildOpeningDefaults(closedSession, context.linkedAccounts),
-    };
-    const status = await buildRegisterStatus(db, closedContext, null, closedSession);
-    return { ...status, activeSession: null, closedSession: status.session };
+    const settings = normalizeRegisterSettings({
+      ...(current || {}),
+      _id: id,
+      storeNo,
+      combinedShortageTolerance: rawTolerance,
+      updatedAt: now,
+      updatedBy: buildActorReference(actor),
+      changeHistory: [
+        ...(current?.changeHistory || []),
+        {
+          previousValue: current?.combinedShortageTolerance ?? DEFAULT_COMBINED_SHORTAGE_TOLERANCE,
+          nextValue: roundCurrency(rawTolerance),
+          changedAt: now,
+          changedBy: buildActorReference(actor),
+        },
+      ],
+    }, storeNo);
+    const response = await db.put({ ...settings, ...(current?._rev ? { _rev: current._rev } : {}) });
+    return { success: true, settings: { ...settings, _rev: response.rev } };
   } catch (error) {
     return { success: false, error: error.message };
   }
+}
+
+async function calculateRegisterClose(db, payload = {}, actor = null) {
+  await ensureRegisterIndexes(db);
+  const context = await loadRegisterContext(db, payload.storeNo);
+  if (context.setupError) throw new Error(context.setupError);
+  const activeSession = await getOpenSession(db, context.storeNo);
+  const activeSessionError = assertActiveSession(activeSession, payload.sessionId);
+  if (activeSessionError) throw new Error(activeSessionError);
+  if (!actor || getActorId(actor) !== getActorId(activeSession.openedBy)) {
+    throw new Error('Only the assigned cashier can check or close this shift.');
+  }
+  if (!getActorId(actor) || actor.state === 'Inactive' || String(actor.storeNo) !== String(context.storeNo) || !can(actor, 'cashier:manage')) throw new Error('An authenticated cashier from this store is required.');
+  const [movements, unresolved, activityFingerprint] = await Promise.all([
+    getSessionAccountMovements(db, context.storeNo, activeSession, context.linkedAccounts),
+    getUnpaidDeclarations(db, context.storeNo, activeSession),
+    getActivityFingerprint(db, context.storeNo, activeSession._id),
+  ]);
+  const expectedBalances = buildExpectedBalances(activeSession.openingBalances, movements);
+  const isLegacyRequest = !payload.declaredBalances;
+  const declaredBalances = normalizeCountedBalances(payload.declaredBalances || payload.countedBalances, activeSession.countedBalances);
+  const reserveBalances = normalizeCountedBalances(isLegacyRequest ? {} : payload.reserveBalances, activeSession.reserveBalances);
+  const calculation = buildClosingCalculation({
+    declaredBalances,
+    reserveBalances,
+    expectedBalances,
+    tolerance: context.registerSettings.combinedShortageTolerance,
+  });
+  return { context, activeSession, movements, unresolved, expectedBalances, activityFingerprint, ...calculation };
+}
+
+async function previewRegisterClose(db, payload = {}, actor = null) {
+  try {
+    const result = await calculateRegisterClose(db, payload, actor);
+    return {
+      success: true,
+      expectedBalances: result.expectedBalances,
+      declaredBalances: result.declaredBalances,
+      reserveBalances: result.reserveBalances,
+      countedBalances: result.countedBalances,
+      variances: result.variances,
+      varianceStatus: result.varianceStatus,
+      combinedShortageTolerance: result.context.registerSettings.combinedShortageTolerance,
+      unpaidDeclarationCount: result.unresolved.length,
+      approvalRequired: result.varianceStatus === 'approval_required',
+      unpaidDeclarations: result.unresolved,
+      previewFingerprint: closeFingerprint(result),
+    };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+}
+
+async function finishRegisterClose(db, context, session, reviewer = null) {
+  const now = new Date().toISOString();
+  const adjustments = [];
+  // Sequential posting makes partial failures resumable without leaving an in-flight sibling write.
+  for (const sourceKey of ['cash', 'mpesa']) {
+    const adjustment = await reconcileRegisterAccount(db, {
+      account: context.linkedAccounts[`${sourceKey}Account`], actualBalance: session.countedBalances[sourceKey],
+      session, actor: session.submittedBy || session.openedBy, approvedBy: reviewer, sourceKey, now,
+      reason: reviewer ? 'Approved shift closing variance reconciliation' : 'Automatic shift closing variance reconciliation within configured tolerance',
+    });
+    if (adjustment) adjustments.push(adjustment);
+  }
+  const closedSession = await saveSessionRevision(db, {
+    ...session, status: 'closed', adjustments, closedAt: now, updatedAt: now,
+    closedBy: session.submittedBy || session.openedBy,
+    exceptionApprovedBy: reviewer ? buildActorReference(reviewer) : null,
+    approvedAt: reviewer ? now : null, approvalLock: null,
+    reviewHistory: reviewer ? [...(session.reviewHistory || []), { action: 'approved', actor: buildActorReference(reviewer), at: now }] : (session.reviewHistory || []),
+    closeSummary: {
+      remainingDrawerCash: session.countedBalances.cash, remainingMpesa: session.countedBalances.mpesa,
+      physicalCash: session.declaredBalances.cash, physicalMpesa: session.declaredBalances.mpesa,
+      reserveCash: session.reserveBalances.cash, reserveMpesa: session.reserveBalances.mpesa,
+    },
+  });
+  const closedContext = { ...context, previousClosedSession: closedSession,
+    openingDefaults: buildOpeningDefaults(closedSession, context.linkedAccounts),
+    openingReserves: normalizeCountedBalances(closedSession.reserveBalances) };
+  const status = await buildRegisterStatus(db, closedContext, null, closedSession);
+  return { ...status, closedSession: status.session };
+}
+
+async function closeRegisterSession(db, payload = {}, actor = null) {
+  try {
+    // Recover an interrupted automatic close with its original immutable declaration.
+    const existing = payload.sessionId ? await getIfExists(db, payload.sessionId) : null;
+    if (existing?.status === 'closing' && getActorId(existing.submittedBy) === getActorId(actor)
+      && actor?.state !== 'Inactive' && can(actor, 'cashier:manage') && String(actor.storeNo) === String(existing.storeNo)
+      && String(payload.storeNo) === String(existing.storeNo)) {
+      return await finishRegisterClose(db, await loadRegisterContext(db, existing.storeNo), existing);
+    }
+    const calculation = await calculateRegisterClose(db, payload, actor);
+    const { context, activeSession, unresolved, expectedBalances, declaredBalances, reserveBalances, countedBalances, variances, varianceStatus } = calculation;
+    const fingerprint = closeFingerprint(calculation);
+    if ((payload.declaredBalances || activeSession.submissionHistory?.length) && payload.previewFingerprint !== fingerprint) {
+      return { success: false, recheckRequired: true, error: 'Register activity changed after the balance check. Check balance again before closing.' };
+    }
+    const declarationsById = new Map((payload.unpaidDeclarations || []).map((entry) => [entry.saleId, String(entry.reason || '').trim()]));
+    const unpaidDeclarations = unresolved.map((sale) => ({ ...sale, reason: declarationsById.get(sale.saleId) || '' }));
+    if (unpaidDeclarations.some((entry) => !entry.reason)) return { success: false, error: 'Every unpaid non-credit sale requires a closing declaration reason.' };
+    const now = new Date().toISOString();
+    const snapshot = {
+      expectedBalances, declaredBalances, reserveBalances, countedBalances, variances, varianceStatus,
+      combinedShortageToleranceApplied: context.registerSettings.combinedShortageTolerance,
+      unpaidDeclarations, notes: payload.notes ?? activeSession.notes ?? '',
+      previewFingerprint: fingerprint, sourceRevision: activeSession._rev, submittedBy: buildActorReference(actor), submittedAt: now,
+    };
+    const pending = varianceStatus === 'approval_required';
+    const session = await saveSessionRevision(db, {
+      ...activeSession, ...snapshot, status: pending ? 'pending_approval' : 'closing', updatedAt: now,
+      submissionHistory: [...(activeSession.submissionHistory || []), snapshot],
+      approvalLock: null, exceptionApprovedBy: null, transfer: null, adjustments: [],
+    });
+    if (pending) {
+      const status = await buildRegisterStatus(db, context, session);
+      return { ...status, approvalRequired: true, pendingSession: status.pendingSession };
+    }
+    return await finishRegisterClose(db, context, session);
+  } catch (error) {
+    return { success: false, error: error.status === 409 ? 'Shift changed. Refresh before continuing.' : error.message };
+  }
+}
+
+async function getPendingRegisterClosures(db, payload = {}, actor = null) {
+  try {
+    if (!getActorId(actor) || actor.state === 'Inactive' || !can(actor, 'register:review') || String(actor.storeNo) !== String(payload.storeNo)) throw new Error('Manager or Owner access is required to review this store.');
+    await ensureRegisterIndexes(db);
+    const context = await loadRegisterContext(db, payload.storeNo);
+    const result = await findAll(db, { selector: { type: 'register-session', state: 'Active', storeNo: payload.storeNo, status: 'pending_approval' }, use_index: REGISTER_SESSIONS_INDEX });
+    const sessions = await Promise.all(result.docs.map((session) => toSessionResponse(db, context, session)));
+    return { success: true, sessions: sessions.sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt))) };
+  } catch (error) { return { success: false, error: error.message }; }
+}
+
+async function validateReview(db, payload, actor) {
+  if (!getActorId(actor) || actor.state === 'Inactive' || !can(actor, 'register:review')) throw new Error('Manager or Owner access is required to review a shift.');
+  const session = await db.get(payload.sessionId);
+  if (String(session.storeNo) !== String(actor.storeNo) || String(payload.storeNo) !== String(session.storeNo)) throw new Error('You cannot review a shift for another store.');
+  if (getActorId(session.submittedBy) === getActorId(actor)) throw new Error('A different Manager or Owner must review this shift.');
+  if (session.type !== 'register-session' || session.state !== 'Active' || session.status !== 'pending_approval') throw new Error('Only submitted shifts can be reviewed.');
+  if (!payload.revision || payload.revision !== session._rev) throw new Error('Shift changed. Refresh the review queue before continuing.');
+  return session;
+}
+
+async function approveRegisterClose(db, payload = {}, actor = null) {
+  let claimed = null;
+  try {
+    const session = await validateReview(db, payload, actor);
+    if (session.approvalLock && session.approvalLock.reviewer.id !== getActorId(actor)) throw new Error('Another manager has started approval. That manager must retry to finish.');
+    const context = await loadRegisterContext(db, session.storeNo);
+    const [movements, unresolved, activityFingerprint] = await Promise.all([
+      getSessionAccountMovements(db, session.storeNo, session, context.linkedAccounts),
+      getUnpaidDeclarations(db, session.storeNo, session), getActivityFingerprint(db, session.storeNo, session._id),
+    ]);
+    const fingerprint = closeFingerprint({ ...session, context, expectedBalances: buildExpectedBalances(session.openingBalances, movements), unresolved, activityFingerprint });
+    if (fingerprint !== session.previewFingerprint) return { success: false, recheckRequired: true, error: 'Register activity or settings changed after submission. Return this shift for the cashier to check again.' };
+    claimed = await saveSessionRevision(db, { ...session, approvalLock: session.approvalLock || { token: uuidv4(), reviewer: buildActorReference(actor), startedAt: new Date().toISOString() } });
+    return await finishRegisterClose(db, context, claimed, actor);
+  } catch (error) {
+    return { success: false, retryRequired: Boolean(claimed), error: error.status === 409 ? 'Another review changed this shift. Refresh the queue.' : error.message };
+  }
+}
+
+async function rejectRegisterClose(db, payload = {}, actor = null) {
+  try {
+    const reason = String(payload.reason || '').trim();
+    if (!reason) throw new Error('A reason is required when returning a shift for correction.');
+    const session = await validateReview(db, payload, actor);
+    if (session.approvalLock) throw new Error('Approval posting has started. Retry approval to finish before making another decision.');
+    const now = new Date().toISOString();
+    const returned = await saveSessionRevision(db, {
+      ...session, status: 'open', previewFingerprint: null, updatedAt: now,
+      reviewHistory: [...(session.reviewHistory || []), { action: 'rejected', actor: buildActorReference(actor), reason, at: now }],
+    });
+    return { success: true, activeSession: returned };
+  } catch (error) { return { success: false, error: error.status === 409 ? 'Another review changed this shift. Refresh the queue.' : error.message }; }
 }
 
 async function takeOverRegisterSession(db, payload = {}, actor = null) {
@@ -942,9 +1254,14 @@ async function takeOverRegisterSession(db, payload = {}, actor = null) {
 }
 
 module.exports = {
+  approveRegisterClose,
+  rejectRegisterClose,
+  getPendingRegisterClosures,
   closeRegisterSession,
   getRegisterSession,
   getRegisterSessionHistory,
   openRegisterSession,
+  previewRegisterClose,
   takeOverRegisterSession,
+  updateRegisterSettings,
 };

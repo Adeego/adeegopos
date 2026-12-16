@@ -38,6 +38,7 @@ import {
   ShieldCheck,
   WalletCards,
   Bot,
+  Utensils,
 } from "lucide-react";
 import { getUiSections } from "@/lib/rbac";
 
@@ -60,6 +61,7 @@ const icons = {
   arrowRightLeft: ArrowRightLeft,
   badgeDollarSign: BadgeDollarSign,
   bot: Bot,
+  utensils: Utensils,
   briefcaseBusiness: BriefcaseBusiness,
   cable: Cable,
   calculator: Calculator,
@@ -91,7 +93,7 @@ const renderIcon = (name, className = "h-[18px] w-[18px]") => {
   return <Icon className={className} strokeWidth={2} />;
 };
 
-const Sidebar = () => {
+const Sidebar = ({ mobile = false, onNavigate }) => {
   const [isSideBarEnlarged, setSideBarEnlarged] = useState(true);
   const toggleSideBarState = () => setSideBarEnlarged(!isSideBarEnlarged);
   const pathname = usePathname();
@@ -110,6 +112,18 @@ const Sidebar = () => {
 
     return pathname === (link.route || target).split('?')[0];
   };
+
+  if (mobile) return (
+    <nav aria-label="Main navigation" className="space-y-4 overflow-y-auto p-4">
+      {filteredGroups.map((group) => <div key={group.key}>
+        <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-neutral-700">{renderIcon(group.icon)}{group.label}</p>
+        <div className="space-y-1">{group.links.map((link) => <Link key={link.pageLink} href={link.pageLink} onClick={onNavigate}
+          className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${isActive(link) ? 'bg-neutral-200' : 'hover:bg-neutral-100'}`}>
+          {renderIcon(link.icon)}{link.label}
+        </Link>)}</div>
+      </div>)}
+    </nav>
+  );
 
   return (
     <>

@@ -1,3 +1,4 @@
+const { runRegisterWrite, hasRegisterWriteRunner } = require('./registerWriteGuard');
 const { v4: uuidv4 } = require('uuid');
 
 function toNumber(value) {
@@ -1353,8 +1354,13 @@ module.exports = {
   getTransactionImpactRows,
   normalizePaymentMethod,
   normalizeRole,
-  postSale,
-  postTransaction,
+  postSale: (db, saleData, options) => runRegisterWrite(db, saleData.storeNo, () => postSale(db, saleData, options)),
+  postTransaction: async (db, data, options = {}) => {
+    if (hasRegisterWriteRunner(db) && await transactionRequiresRegisterSession(db, buildTransactionDocument(data), options)) {
+      return runRegisterWrite(db, data.storeNo, () => postTransaction(db, data, options));
+    }
+    return postTransaction(db, data, options);
+  },
   previewSaleEffects,
   previewTransactionEffects,
   recordLedgerEntry,

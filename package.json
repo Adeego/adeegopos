@@ -6,9 +6,8 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "next dev",
-    "build": "next build && npm run copy-static && npm run copy-env",
-    "copy:ubuntu-env": "node -e \"require('fs').copyFileSync('.env', 'out/.env')\"",
-    "copy-env": "node -e \"require('fs').copyFileSync('.env', 'out/.env')\"",
+    "build": "next build && npm run copy-static && npm run build-runtime-config",
+    "build-runtime-config": "node scripts/build-runtime-config.js",
     "cleanup": "npm run cleanup:win && npm run cleanup:unix",
     "cleanup:win": "powershell -Command \"Get-Process | Where-Object {$_.ProcessName -match 'electron|ADEEGO'} | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 10; if (Test-Path dist) { Get-ChildItem -Path dist -Recurse | Remove-Item -Force -Recurse; Remove-Item -Path dist -Force -Recurse }; if (Test-Path out) { Remove-Item -Path out -Recurse -Force }; if (Test-Path 'node_modules\\.cache') { Remove-Item -Path 'node_modules\\.cache' -Recurse -Force }\"",
     "cleanup:unix": "rm -rf out dist && rm -rf node_modules/.cache",
@@ -20,9 +19,9 @@
     "electron": "electron .",
     "electron-dev": "concurrently -n \"NEXT,ELECTRON\" -c \"yellow,blue\" --kill-others \"next dev -p 3333\" \"electron .\"",
     "electron-builder": "electron-builder",
-    "pack": "dotenv -e .env -- next build && npm run copy-env && electron-builder --win --dir",
-    "dist": "next build && electron-builder",
-    "dist:lin": "dotenv -e .env -- next build && dotenv -e .env -- electron-builder",
+    "pack": "dotenv -e .env -- next build && npm run build-runtime-config && electron-builder --win --dir",
+    "dist": "next build && npm run build-runtime-config && electron-builder",
+    "dist:lin": "dotenv -e .env -- next build && npm run build-runtime-config && electron-builder",
     "release:check": "node scripts/publish-release.js --check",
     "publish": "node scripts/publish-release.js",
     "pack:publish": "npm run publish"
@@ -31,6 +30,7 @@
     "appId": "com.adeegoltd.adeegopos",
     "productName": "ADEEGO",
     "copyright": "adeego",
+    "afterPack": "scripts/after-pack.js",
     "files": [
       "electron/**/*",
       "lib/**/*",
@@ -59,12 +59,6 @@
       {
         "provider": "github",
         "owner": "Adeego"
-      }
-    ],
-    "extraResources": [
-      {
-        "from": ".env",
-        "to": ".env"
       }
     ],
     "nsis": {

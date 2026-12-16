@@ -5,7 +5,7 @@
     "surface": "report",
     "title": "September 2026 Revenue Forecast",
     "description": "A month-end revenue estimate based on September month-to-date sales and recent monthly patterns.",
-    "generatedAt": "2026-09-08T11:20:31+03:00",
+    "generatedAt": "2026-09-20T12:47:21+03:00",
     "cards": [
       {
         "id": "forecast_card",
@@ -19,16 +19,16 @@
       },
       {
         "id": "mtd_card",
-        "description": "Net revenue recorded during the seven completed days from September 1–7.",
+        "description": "Net revenue recorded during the 18 completed days from September 1–18.",
         "dataset": "forecast_summary",
         "sourceId": "adeegopos_revenue_forecast",
         "metrics": [
-          { "label": "Revenue through Sep 7", "field": "month_to_date", "format": "currency" }
+          { "label": "Revenue through Sep 18", "field": "month_to_date", "format": "currency" }
         ]
       },
       {
         "id": "error_card",
-        "description": "Average absolute error when the same ensemble was tested on May–August 2026.",
+        "description": "Average absolute error when the refreshed ensemble was tested on May–August 2026.",
         "dataset": "forecast_summary",
         "sourceId": "adeegopos_revenue_forecast",
         "metrics": [
@@ -73,7 +73,7 @@
       {
         "id": "model_table",
         "title": "Forecast model outputs",
-        "subtitle": "Four comparable estimates based on completed sales through September 7.",
+        "subtitle": "Four comparable estimates based on completed sales through September 18.",
         "showDescription": true,
         "dataset": "model_outputs",
         "sourceId": "adeegopos_revenue_forecast",
@@ -95,10 +95,10 @@
         "query": {
           "engine": "SQLite",
           "description": "Reproduces the four-model forecast from monthly inputs extracted by the companion Node.js analysis.",
-          "executed_at": "2026-09-08T11:20:31+03:00",
+          "executed_at": "2026-09-20T12:47:21+03:00",
           "language": "sql",
           "filters": [
-            "Observed September window: September 1–7, 2026",
+            "Observed September window: September 1–18, 2026",
             "Historical pattern window: March–August 2026",
             "Timezone: Africa/Nairobi",
             "Active sales only; voided, failed, posting, and inactive sales excluded",
@@ -106,7 +106,7 @@
           ],
           "metric_definitions": [
             "Net revenue: sum of application-defined net sale amounts after returns and exclusions.",
-            "Forecast: arithmetic mean of first-seven-day pacing, six-month linear trend, prior-month calendar adjustment, and recency-weighted three-month estimates.",
+            "Forecast: arithmetic mean of first-18-day pacing, six-month linear trend, prior-month calendar adjustment, and recency-weighted three-month estimates.",
             "Backtest error: mean absolute percentage error for May–August 2026 using the same ensemble structure."
           ],
           "tables_used": ["AdeegoPOS PouchDB sale documents"]
@@ -123,7 +123,7 @@
         "id": "executive_summary",
         "type": "markdown",
         "sourceId": "adeegopos_revenue_forecast",
-        "body": "## Executive Summary\n\n- **Plan around KES 970k in September revenue.** The four-model estimate is KES 966.8k, rounded to KES 970k for planning.\n- **Use KES 900k–1.10m as the working range.** September has only seven complete selling days, so the month-end result remains sensitive to the remaining three weeks.\n- **The base case is 3.7% below August.** Revenue through September 7 was KES 289.1k, 15.0% below the same calendar window in August, while the longer monthly trend still points upward."
+        "body": "## Executive Summary\n\n- **Plan around KES 960k in September revenue.** The refreshed four-model estimate is KES 956.4k, rounded to KES 960k for planning.\n- **Use KES 880k–1.03m as the working range.** The range reflects the refreshed model's 8.1% historical backtest error and 18 complete selling days.\n- **The base case is 4.7% below August.** Revenue through September 18 was KES 525.6k, 20.3% below the same calendar window in August. Recent pacing is weaker, while the longer trend still supports a finish near KES 1m."
       },
       {
         "id": "headline_metrics",
@@ -134,13 +134,13 @@
         "id": "definitions",
         "type": "markdown",
         "sourceId": "adeegopos_revenue_forecast",
-        "body": "## What the forecast measures\n\nRevenue is **net posted sales in KES** for the store, including return sales as negative revenue and excluding voided, failed, posting, and inactive sales. Calendar days use the Africa/Nairobi timezone. September 8 is excluded from the observed window because it was incomplete when the snapshot was taken."
+        "body": "## What the forecast measures\n\nRevenue is **net posted sales in KES** for the store, including return sales as negative revenue and excluding voided, failed, posting, and inactive sales. Calendar days use the Africa/Nairobi timezone. The observed window ends on September 18, the latest complete day represented in the local database."
       },
       {
         "id": "trend_finding",
         "type": "markdown",
         "sourceId": "adeegopos_revenue_forecast",
-        "body": "## Recent growth supports a near-KES 1m month\n\nMonthly revenue increased from KES 645.3k in March to KES 1.00m in August. September's first seven complete days produced KES 289.1k. That opening pace is weaker than August's unusually strong first week, but it remains consistent with a month finishing close to KES 1m when compared with the broader March–August pattern."
+        "body": "## September is tracking below August but remains near KES 1m\n\nMonthly revenue increased from KES 645.3k in March to KES 1.00m in August. September produced KES 525.6k through its first 18 complete days, compared with KES 659.7k over the same August window. The slower pace pulls the refreshed forecast below August, but the broader March–August trend keeps the base case close to KES 1m."
       },
       {
         "id": "monthly_chart_block",
@@ -151,7 +151,7 @@
         "id": "model_interpretation",
         "type": "markdown",
         "sourceId": "adeegopos_revenue_forecast",
-        "body": "## The models converge around the high-KES 900k range\n\nThe four estimates span KES 906.1k to KES 1.05m. The ensemble averages early-month pacing, the six-month linear trend, August adjusted for September's shorter calendar, and a recency-weighted three-month baseline. Their unadjusted average is KES 966.8k. In four historical backtests, the ensemble's mean absolute error was 7.1%, so the rounded KES 900k–1.10m range is more decision-useful than a precise point estimate."
+        "body": "## The refreshed models center on KES 956k\n\nThe four estimates span KES 864.6k to KES 1.05m. The ensemble averages first-18-day pacing, the six-month linear trend, August adjusted for September's shorter calendar, and a recency-weighted three-month baseline. Their average is KES 956.4k. In four historical backtests, the refreshed ensemble's mean absolute error was 8.1%, supporting a rounded KES 880k–1.03m planning range."
       },
       {
         "id": "model_table_block",
@@ -161,7 +161,7 @@
       {
         "id": "recommended_next_steps",
         "type": "markdown",
-        "body": "## Recommended next steps\n\n1. Use **KES 970k** as the operating forecast for stock, cash, and staffing decisions.\n2. Treat **KES 900k** as the conservative planning floor and **KES 1.10m** as the upside case.\n3. Refresh the forecast after September 14; two complete weeks will reduce the effect of first-week timing and weekday mix."
+        "body": "## Recommended next steps\n\n1. Use **KES 960k** as the operating forecast for stock, cash, and staffing decisions.\n2. Treat **KES 880k** as the conservative planning floor and **KES 1.03m** as the upside case.\n3. Refresh again after September 23, or sooner if September 19–23 sales sync into the local database."
       },
       {
         "id": "further_questions",
@@ -172,23 +172,23 @@
         "id": "caveats",
         "type": "markdown",
         "sourceId": "adeegopos_revenue_forecast",
-        "body": "## Caveats and assumptions\n\nThe forecast assumes September's remaining days behave broadly like recent months. It does not explicitly model promotions, stock availability, holidays, weather, or operational changes. The database snapshot included sales through September 8 at 10:01 a.m. Nairobi time; the partial September 8 revenue was excluded. The backtest covers only May–August 2026, so uncertainty is material even though the calculation is internally reconciled."
+        "body": "## Caveats and assumptions\n\nThe forecast assumes September's remaining days behave broadly like recent months. It does not explicitly model promotions, stock availability, holidays, weather, or operational changes. The latest sale in the local database is timestamped September 18 at 5:01 p.m. Nairobi time; no September 19 sales are present, so the forecast assumes the database is fully synced through September 18. The backtest covers only May–August 2026, so uncertainty remains material even though the calculation is internally reconciled."
       }
     ]
   },
   "snapshot": {
     "version": 1,
-    "generatedAt": "2026-09-08T11:20:31+03:00",
+    "generatedAt": "2026-09-20T12:47:21+03:00",
     "status": "ready",
     "datasets": {
       "forecast_summary": [
         {
-          "forecast": 966776.65,
-          "forecast_vs_august": -0.0369,
-          "month_to_date": 289055,
-          "backtest_error": 0.0714,
-          "range_low": 900000,
-          "range_high": 1100000
+          "forecast": 956387.02,
+          "forecast_vs_august": -0.0472,
+          "month_to_date": 525572.5,
+          "backtest_error": 0.0808,
+          "range_low": 880000,
+          "range_high": 1030000
         }
       ],
       "monthly_revenue": [
@@ -201,13 +201,13 @@
         { "month": "Jul 2026", "revenue": 873687, "series": "Actual", "status": "Actual" },
         { "month": "Aug 2026", "revenue": 1003797, "series": "Actual", "status": "Actual" },
         { "month": "Aug 2026", "revenue": 1003797, "series": "Forecast", "status": "Forecast anchor" },
-        { "month": "Sep 2026", "revenue": 966776.65, "series": "Forecast", "status": "Forecast" }
+        { "month": "Sep 2026", "revenue": 956387.02, "series": "Forecast", "status": "Forecast" }
       ],
       "model_outputs": [
         { "model": "Six-month linear trend", "forecast": 1054683.8, "basis": "Monthly totals from March–August" },
         { "model": "August calendar adjustment", "forecast": 971416.45, "basis": "August revenue adjusted from 31 to 30 days" },
         { "model": "Weighted recent months", "forecast": 934874.83, "basis": "June–August, weighted toward recent months" },
-        { "model": "First-seven-day pacing", "forecast": 906131.52, "basis": "September 1–7 divided by the median March–August first-week share" }
+        { "model": "First-18-day pacing", "forecast": 864573, "basis": "September 1–18 divided by the median March–August same-window share" }
       ]
     }
   },
@@ -219,10 +219,10 @@
       "query": {
         "engine": "SQLite",
         "description": "Reproduces the four-model forecast from monthly inputs extracted by analysis/revenue_forecast_sep_2026.js.",
-        "executed_at": "2026-09-08T11:20:31+03:00",
+        "executed_at": "2026-09-20T12:47:21+03:00",
         "language": "sql",
         "filters": [
-          "Observed September window: September 1–7, 2026",
+          "Observed September window: September 1–18, 2026",
           "Historical pattern window: March–August 2026",
           "Timezone: Africa/Nairobi",
           "Active sales only; voided, failed, posting, and inactive sales excluded",
@@ -230,7 +230,7 @@
         ],
         "metric_definitions": [
           "Net revenue: sum of application-defined net sale amounts after returns and exclusions.",
-          "Forecast: arithmetic mean of first-seven-day pacing, six-month linear trend, prior-month calendar adjustment, and recency-weighted three-month estimates.",
+          "Forecast: arithmetic mean of first-18-day pacing, six-month linear trend, prior-month calendar adjustment, and recency-weighted three-month estimates.",
           "Backtest error: mean absolute percentage error for May–August 2026 using the same ensemble structure."
         ],
         "tables_used": ["AdeegoPOS PouchDB sale documents"]

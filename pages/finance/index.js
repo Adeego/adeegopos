@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from '@/components/ui/button'
 import AccountsTable from '@/components/financeComps/account/accountsTable'
 import ExpenseTable from '@/components/financeComps/expense/expenseTable'
+import MpesaSmsLedger from '@/components/financeComps/mpesa/mpesaSmsLedger'
 import TransactionTable from '@/components/financeComps/transaction/transactionTable'
 import ReportDash from '@/components/financeComps/financeReport/reportDash'
 
@@ -16,6 +17,7 @@ export default function Finance() {
     account: 'accounts',
     transaction: 'transactions',
     expense: 'expenses',
+    mpesa_sms: 'mpesa',
     report: 'reports',
   }
   const activeView = aliases[queryView] || queryView || 'accounts'
@@ -25,10 +27,11 @@ export default function Finance() {
 
   return (
     <Tabs value={activeView} onValueChange={handleViewChange} className="w-full">
-      <TabsList className="grid w-full grid-cols-2 md:grid-cols-7">
+      <TabsList className="grid w-full grid-cols-2 md:grid-cols-8">
         <TabsTrigger value="accounts">ACCOUNTS</TabsTrigger>
         <TabsTrigger value="transactions">TRANSACTIONS</TabsTrigger>
         <TabsTrigger value="expenses">EXPENSES</TabsTrigger>
+        <TabsTrigger value="mpesa">M-PESA SMS</TabsTrigger>
         <TabsTrigger value="reports">REPORTS</TabsTrigger>
         <TabsTrigger value="ledger">LEDGER</TabsTrigger>
         <TabsTrigger value="invoices">INVOICES</TabsTrigger>
@@ -39,6 +42,9 @@ export default function Finance() {
       </TabsContent>
       <TabsContent value="expenses">
         <ExpenseTable />
+      </TabsContent>
+      <TabsContent value="mpesa">
+        <MpesaSmsLedger />
       </TabsContent>
       <TabsContent value="transactions">
         <TransactionTable />

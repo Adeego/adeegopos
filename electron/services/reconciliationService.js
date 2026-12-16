@@ -1,3 +1,4 @@
+const { hasRegisterWriteRunner, runRegisterWrite, runAccountRegisterWrite } = require('./registerWriteGuard');
 const { v4: uuidv4 } = require('uuid');
 const {
   applyEntityBalanceDelta,
@@ -1557,7 +1558,17 @@ async function getReconciliationBySource(db, sourceType, sourceId, storeNo) {
 }
 
 module.exports = {
-  approveReconciliationCase,
+  approveReconciliationCase: async (db, id, actor, mainWindow) => {
+    try {
+      if (!hasRegisterWriteRunner(db)) return await approveReconciliationCase(db, id, actor, mainWindow);
+      const reconciliation = await db.get(id);
+      const approve = () => approveReconciliationCase(db, id, actor, mainWindow);
+      if (reconciliation.sourceType === 'sale') return await runRegisterWrite(db, reconciliation.storeNo, approve);
+      const source = await db.get(reconciliation.sourceId);
+      const accountIds = [source.accountId, source.from, source.to, ...(reconciliation.impactPreview?.accountDeltas || []).map((row) => row.accountId || row.entityId)];
+      return await runAccountRegisterWrite(db, reconciliation.storeNo, accountIds, approve);
+    } catch (error) { return { success: false, error: error.message }; }
+  },
   createReconciliationCase,
   getReconciliationBySource,
   getReconciliationCases,

@@ -142,6 +142,8 @@ async function main() {
       (sum, row) => sum + Math.abs(row.errorRate),
       0
     ) / backtests.length;
+    const rangeLow = Math.round((forecast * (1 - meanAbsoluteErrorRate)) / 10000) * 10000;
+    const rangeHigh = Math.round((forecast * (1 + meanAbsoluteErrorRate)) / 10000) * 10000;
 
     const output = {
       asOf,
@@ -156,8 +158,8 @@ async function main() {
       forecast: round(forecast),
       forecastRounded: Math.round(forecast / 10000) * 10000,
       range: {
-        low: 900000,
-        high: 1100000,
+        low: rangeLow,
+        high: rangeHigh,
       },
       modelForecasts: {
         pacing: round(pacingForecast),
@@ -167,7 +169,7 @@ async function main() {
       },
       priorMonthRevenue: round(priorMonth.totalRevenue),
       forecastVsPriorMonth: round(forecast / priorMonth.totalRevenue - 1, 4),
-      firstSevenDaysVsPriorMonth: round(
+      observedWindowVsPriorMonth: round(
         currentObservedRevenue / priorMonth.observedRevenue - 1,
         4
       ),

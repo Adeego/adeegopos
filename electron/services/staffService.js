@@ -58,17 +58,23 @@ async function migrateStoreStaffAccess(db, storeNo) {
       const alreadyCurrent = Number(staff.accessVersion) >= ACCESS_VERSION
         && staff.isOwner === shouldBeOwner
         && Object.keys(currentAccess).length > 0;
-      if (alreadyCurrent) return [];
+      const needsShawarmaGrant = !staff.shawarmaAccessMigratedAt
+        && (shouldBeOwner || staff.accessPreset === 'manager');
+      if (alreadyCurrent && !needsShawarmaGrant) return [];
 
       const roles = buildStaffRoles(staff);
       const accessPreset = shouldBeOwner ? 'owner' : (staff.accessPreset || inferPresetFromLegacyRoles(roles));
       const moduleAccess = shouldBeOwner
         ? getPresetAccess('owner')
         : (Object.keys(currentAccess).length > 0 ? currentAccess : mapLegacyRolesToAccess(roles));
+      if (needsShawarmaGrant && !Object.hasOwn(currentAccess, MODULE_IDS.SHAWARMA)) {
+        moduleAccess[MODULE_IDS.SHAWARMA] = 'manage';
+      }
       migrated += 1;
       return [{
         ...staff,
         ...withRoleFields(staff),
+        shawarmaAccessMigratedAt: staff.shawarmaAccessMigratedAt || new Date().toISOString(),
         accessVersion: ACCESS_VERSION,
         isOwner: shouldBeOwner,
         accessPreset,
@@ -104,6 +110,7 @@ function buildAccessFields(staffData, current = null, actor = null) {
   }
 
   return {
+    shawarmaAccessMigratedAt: current?.shawarmaAccessMigratedAt || new Date().toISOString(),
     accessVersion: ACCESS_VERSION,
     isOwner: targetIsOwner,
     accessPreset: targetIsOwner ? 'owner' : (staffData.accessPreset || 'custom'),
