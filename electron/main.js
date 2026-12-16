@@ -4,11 +4,16 @@ const fs = require('fs');
 const os = require('os');
 const dotenv = require('dotenv');
 
-// Development may use a local .env. Packaged builds only load an allowlisted,
-// non-secret runtime config generated at build time.
+// Development may use a local .env. Packaged builds load an allowlisted,
+// non-secret runtime config generated at build time, plus an optional
+// machine-local .env inside userData (never bundled into the installer).
 if (!app.isPackaged) {
   dotenv.config();
 } else {
+  const localUserEnv = path.join(app.getPath('userData'), '.env');
+  if (fs.existsSync(localUserEnv)) {
+    dotenv.config({ path: localUserEnv });
+  }
   try {
     const runtimeConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'out', 'runtime-config.json'), 'utf8'));
     for (const key of [

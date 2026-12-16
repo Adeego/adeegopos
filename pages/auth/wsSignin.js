@@ -75,7 +75,7 @@ export default function WsSignin() {
         return;
       }
 
-      const response = await axios.post('https://adeego.store/signin', {
+      const response = await axios.post('https://adeego.139-59-91-36.sslip.io/signin', {
         name,
         passcode,
       }, {

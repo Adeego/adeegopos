@@ -49,7 +49,7 @@ function checkNetworkConnection() {
 }
 
 function getApiBaseUrl() {
-  return String(process.env.ADEEGO_API_URL || 'https://adeego.store').trim().replace(/\/+$/, '');
+  return String(process.env.ADEEGO_API_URL || 'https://adeego.139-59-91-36.sslip.io').trim().replace(/\/+$/, '');
 }
 
 async function signInWholesalerOnline(name, passcode) {

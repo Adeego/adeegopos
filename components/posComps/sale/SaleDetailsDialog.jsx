@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 
-const MPESA_API_URL = 'https://adeego.store';
+const MPESA_API_URL = 'https://adeego.139-59-91-36.sslip.io';
 
 function SaleDetailsDialog({
   open,
