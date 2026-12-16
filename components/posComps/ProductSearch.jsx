@@ -8,8 +8,17 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import useWsinfoStore from '@/stores/wsinfo';
 
 const RESULT_LIMIT = 50;
-const CACHE_TTL_MS = 30 * 1000;
+const CACHE_TTL_MS = 5 * 60 * 1000;
 const productCacheByStore = new Map();
+
+export const invalidateProductCache = (storeNo) => {
+  if (!storeNo) return;
+  const cacheKey = String(storeNo);
+  const existing = productCacheByStore.get(cacheKey);
+  if (existing) {
+    productCacheByStore.set(cacheKey, { ...existing, loadedAt: 0 });
+  }
+};
 
 const normalizeText = (value) => String(value || '').trim().toLowerCase();
 
@@ -140,6 +149,15 @@ function ProductSearch({ handleProductSelect }) {
         clearTimeout(timeoutId);
       }
     };
+  }, [storeNo]);
+
+  useEffect(() => {
+    if (!storeNo || typeof window === 'undefined' || !window.electronAPI?.onSyncStatusChanged) return undefined;
+    return window.electronAPI.onSyncStatusChanged((status) => {
+      if (status?.direction === 'pull' && status?.docsChanged > 0) {
+        invalidateProductCache(storeNo);
+      }
+    });
   }, [storeNo]);
 
   useEffect(() => {

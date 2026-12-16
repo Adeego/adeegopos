@@ -1,32 +1,45 @@
 const { net } = require('electron');
-const customerService = require('./services/customerService')
-const productService = require('./services/productService')
-const wholeSalerService = require('./services/wholeSalerService')
-const staffService = require('./services/staffService')
-const saleService = require('./services/saleService')
-const supplierService = require('./services/supplierService')
-const accountService = require('./services/finance/accountService')
-const expenseService = require('./services/finance/expenseService')
-const mpesaSmsService = require('./services/finance/mpesaSmsService')
-const transactionService = require('./services/finance/transactionService')
-const dashboardService = require('./services/dashboardService')
-const financeReport = require('./services/finance/financeReportService')
-const balanceSheet = require('./services/finance/balanceSheetServices')
-const reportService = require('./services/reportService')
-const message = require('./services/messageService')
-const expenseType = require('./services/finance/expenseTypeService')
-const aiAnalysis = require('./services/aiAnalysisService')
-const aiAssistant = require('./services/aiAssistant')
-const printerService = require('./services/printerService')
-const subscriptionService = require('./services/subscriptionService')
-const growthService = require('./services/growthService')
-const shawarmaService = require('./services/shawarmaService')
-const stockAuditService = require('./services/stockAuditService')
-const stockAgentService = require('./services/stockAgentService')
-const reconciliationService = require('./services/reconciliationService')
-const registerSessionService = require('./services/registerSessionService')
-const openaiAuth = require('./services/openaiAuth')
-const reminderService = require('./services/reminderService')
+
+function lazyService(modulePath) {
+  let instance = null;
+  return new Proxy({}, {
+    get(_target, prop) {
+      if (!instance) instance = require(modulePath);
+      const value = instance[prop];
+      return typeof value === 'function' ? value.bind(instance) : value;
+    },
+  });
+}
+
+// Keep core startup services lightweight; load feature modules on first IPC call
+const staffService = require('./services/staffService');
+const customerService = lazyService('./services/customerService');
+const productService = lazyService('./services/productService');
+const wholeSalerService = lazyService('./services/wholeSalerService');
+const saleService = lazyService('./services/saleService');
+const supplierService = lazyService('./services/supplierService');
+const accountService = lazyService('./services/finance/accountService');
+const expenseService = lazyService('./services/finance/expenseService');
+const mpesaSmsService = lazyService('./services/finance/mpesaSmsService');
+const transactionService = lazyService('./services/finance/transactionService');
+const dashboardService = lazyService('./services/dashboardService');
+const financeReport = lazyService('./services/finance/financeReportService');
+const balanceSheet = lazyService('./services/finance/balanceSheetServices');
+const reportService = lazyService('./services/reportService');
+const message = lazyService('./services/messageService');
+const expenseType = lazyService('./services/finance/expenseTypeService');
+const aiAnalysis = lazyService('./services/aiAnalysisService');
+const aiAssistant = lazyService('./services/aiAssistant');
+const printerService = lazyService('./services/printerService');
+const subscriptionService = lazyService('./services/subscriptionService');
+const growthService = lazyService('./services/growthService');
+const shawarmaService = lazyService('./services/shawarmaService');
+const stockAuditService = lazyService('./services/stockAuditService');
+const stockAgentService = lazyService('./services/stockAgentService');
+const reconciliationService = lazyService('./services/reconciliationService');
+const registerSessionService = lazyService('./services/registerSessionService');
+const openaiAuth = lazyService('./services/openaiAuth');
+const reminderService = lazyService('./services/reminderService');
 const { acquireRegisterShift, recoverRegisterShift, runRegisterOperation, syncRegisterStoreFromCentral, getRegisterShiftControl, getSyncStatus, releaseRegisterShift, syncRegisterSessionFromCentral, takeOverRegisterShift, verifyRetainedStaffCredential } = require('./pouchSync')
 const {
   can,
@@ -624,13 +637,13 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
       case 'getSaleById':
         return saleService.getSaleById(db, args[0]);
       case 'getSalesMetricsReport':
-        return reportService.getSalesMetricsReport(db, args[0], args[1]);
+        return reportService.getSalesMetricsReport(db, args[0], args[1], args[2] || authenticatedStaff?.storeNo);
       case 'getExpensesReport':
-        return reportService.getExpensesReport(db, args[0], args[1]);
+        return reportService.getExpensesReport(db, args[0], args[1], args[2] || authenticatedStaff?.storeNo);
       case 'getDailySalesReport':
-        return reportService.getDailySalesReport(db, args[0], args[1]);
+        return reportService.getDailySalesReport(db, args[0], args[1], args[2] || authenticatedStaff?.storeNo);
       case 'getTransactionMetricsReport':
-        return reportService.getTransactionMetricsReport(db, args[0], args[1]);
+        return reportService.getTransactionMetricsReport(db, args[0], args[1], args[2] || authenticatedStaff?.storeNo);
       case 'getTodaysSalesMetrics':
         return dashboardService.getTodaysSalesMetrics(db, args[0]);
       case 'getTodaysExpenses':
@@ -905,14 +918,16 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
           statuses: operation === 'updateRegisterSettings' ? ['closed', 'open', 'pending_approval'] : review ? ['pending_approval'] : operation === 'openRegisterSession' ? ['closed', 'open'] : operation === 'closeRegisterSession' ? ['open', 'closing'] : ['open'],
         }, executeSecuredOperation);
       }
-      const registerWrites = ['createSale', 'updateSalePaidStatus', 'archiveSale', 'createExpense', 'updateExpense', 'archiveExpense', 'postMpesaSmsAsExpense', 'createTransaction', 'updateTransaction', 'archiveTransaction', 'approveReconciliationCase', 'updateAccount', 'archiveAccount'];
+      // createSale runs local-first against local PouchDB and syncs in the background via live pouchSync.
+      // Payment confirmation, cashier cash/M-Pesa mutations, and shift lifecycle remain centrally leased.
+      const registerWrites = ['updateSalePaidStatus', 'archiveSale', 'createExpense', 'updateExpense', 'archiveExpense', 'postMpesaSmsAsExpense', 'createTransaction', 'updateTransaction', 'archiveTransaction', 'approveReconciliationCase', 'updateAccount', 'archiveAccount'];
       if (registerWrites.includes(operation)) {
         let payload = typeof args[0] === 'object' ? args[0] : {};
         const id = typeof args[0] === 'string' ? args[0] : payload.saleId || payload._id;
         const existing = id ? await db.get(id).catch((error) => error.status === 404 ? null : Promise.reject(error)) : null;
         if (existing && !canUseStore(authenticatedStaff, existing.storeNo)) return unauthorized('changing another store record');
         payload = { ...(existing || {}), ...payload };
-        let touchesRegister = ['createSale', 'updateSalePaidStatus', 'archiveSale'].includes(operation);
+        let touchesRegister = ['updateSalePaidStatus', 'archiveSale'].includes(operation);
         if (operation === 'postMpesaSmsAsExpense' && !payload.accountId) {
           const defaultMpesaAccount = await mpesaSmsService.resolveMpesaAccount(db, authenticatedStaff.storeNo);
           if (defaultMpesaAccount?._id) payload.accountId = defaultMpesaAccount._id;

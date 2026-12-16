@@ -35,8 +35,8 @@ function decorateTransaction(transaction = {}) {
   };
 }
 
-const TRANSACTION_HISTORY_INDEX = 'transaction-history-index';
-const TRANSACTION_HISTORY_DDOC = 'transaction-history';
+const TRANSACTION_HISTORY_INDEX = 'sales-history-index';
+const TRANSACTION_HISTORY_DDOC = 'sales-history';
 const indexedDatabases = new WeakSet();
 
 async function ensureTransactionHistoryIndex(db) {

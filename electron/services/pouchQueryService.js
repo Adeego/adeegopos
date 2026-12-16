@@ -1,8 +1,19 @@
 const DEFAULT_PAGE_SIZE = 500;
+const DEFAULT_LOCAL_PAGE_SIZE = 100000;
+const DEFAULT_REMOTE_PAGE_SIZE = 2000;
 
-async function findAll(db, query = {}, pageSize = DEFAULT_PAGE_SIZE) {
+function isRemoteDb(db) {
+  return db?.adapter === 'http' || db?.adapter === 'https';
+}
+
+function isUsableBookmark(bookmark) {
+  return Boolean(bookmark && bookmark !== 'nil');
+}
+
+async function findAll(db, query = {}, pageSize) {
+  const effectivePageSize = pageSize || (isRemoteDb(db) ? DEFAULT_REMOTE_PAGE_SIZE : DEFAULT_LOCAL_PAGE_SIZE);
   const initialSkip = query.skip || 0;
-  const initialBookmark = query.bookmark;
+  const initialBookmark = isUsableBookmark(query.bookmark) ? query.bookmark : undefined;
   const baseQuery = { ...query };
   delete baseQuery.limit;
   delete baseQuery.skip;
@@ -13,20 +24,27 @@ async function findAll(db, query = {}, pageSize = DEFAULT_PAGE_SIZE) {
   let lastResult = {};
 
   do {
-    lastResult = await db.find({
+    const pageQuery = {
       ...baseQuery,
-      limit: pageSize,
-      ...(bookmark ? { bookmark } : { skip }),
-    });
+      limit: effectivePageSize,
+    };
+
+    if (bookmark) {
+      pageQuery.bookmark = bookmark;
+    } else if (skip > 0) {
+      pageQuery.skip = skip;
+    }
+
+    lastResult = await db.find(pageQuery);
 
     const page = lastResult.docs || [];
     docs.push(...page);
 
-    if (page.length < pageSize) {
+    if (page.length < effectivePageSize) {
       break;
     }
 
-    const nextBookmark = lastResult.bookmark;
+    const nextBookmark = isUsableBookmark(lastResult.bookmark) ? lastResult.bookmark : undefined;
     if (nextBookmark && nextBookmark !== bookmark) {
       bookmark = nextBookmark;
     } else {
@@ -40,5 +58,7 @@ async function findAll(db, query = {}, pageSize = DEFAULT_PAGE_SIZE) {
 
 module.exports = {
   DEFAULT_PAGE_SIZE,
+  DEFAULT_LOCAL_PAGE_SIZE,
+  DEFAULT_REMOTE_PAGE_SIZE,
   findAll,
 };

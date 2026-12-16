@@ -7,19 +7,53 @@ const {
   toNumber,
 } = require('./postingService');
 
+const SALES_HISTORY_INDEX = ['sales-history', 'sales-history-index'];
+const dashboardIndexPromises = new WeakMap();
+
+async function ensureStoreHistoryIndex(db) {
+  if (typeof db?.createIndex !== 'function') return false;
+  if (!dashboardIndexPromises.has(db)) {
+    const promise = db.createIndex({
+      index: { fields: ['storeNo', 'type', 'state', 'createdAt'] },
+      ddoc: SALES_HISTORY_INDEX[0],
+      name: SALES_HISTORY_INDEX[1],
+    }).then(() => true).catch(() => {
+      dashboardIndexPromises.delete(db);
+      return false;
+    });
+    dashboardIndexPromises.set(db, promise);
+  }
+  return dashboardIndexPromises.get(db);
+}
+
+async function queryTypedRange(db, type, startIso, endIso, storeNo) {
+  const canUseIndex = Boolean(storeNo) && await ensureStoreHistoryIndex(db);
+  return db.find({
+    selector: {
+      ...(storeNo ? { storeNo } : {}),
+      type,
+      state: 'Active',
+      createdAt: {
+        $gte: startIso,
+        $lte: endIso,
+      },
+    },
+    ...(canUseIndex ? { use_index: SALES_HISTORY_INDEX } : {}),
+    limit: 100000,
+  });
+}
+
 // Function to get today's sales metrics including revenue, number of sales, and profit
-function getTodaysSalesMetrics(db) {
+async function getTodaysSalesMetrics(db, storeNo) {
   const today = new Date();
-  today.setHours(0, 0, 0, 0); // Start of today
+  today.setHours(0, 0, 0, 0);
   const endOfDay = new Date();
-  endOfDay.setHours(23, 59, 59, 999); // End of today
+  endOfDay.setHours(23, 59, 59, 999);
 
   const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1); // Start of yesterday
-  const endOfYesterday = new Date(yesterday);
-  endOfYesterday.setHours(23, 59, 59, 999); // End of yesterday
+  yesterday.setDate(yesterday.getDate() - 1);
+  const todayIso = today.toISOString();
 
-  // Function to calculate metrics from sales documents
   const calculateMetrics = (docs) => {
     let totalRevenue = 0;
     let totalCost = 0;
@@ -32,11 +66,8 @@ function getTodaysSalesMetrics(db) {
       }
 
       numberOfSales += 1;
-
-      // Calculate revenue
       totalRevenue += getSaleNetAmount(sale);
 
-      // Calculate customer credit (total revenue from credit sales)
       const sign = getSaleNetAmount(sale) < 0 ? -1 : 1;
       getSalePaymentBreakdown(sale).forEach((payment) => {
         if (payment.method === 'CREDIT') {
@@ -44,148 +75,100 @@ function getTodaysSalesMetrics(db) {
         }
       });
 
-      // Calculate total cost of products
       totalCost += getSaleNetCost(sale);
     });
 
-    // Calculate profit
     const profit = totalRevenue - totalCost;
 
     return {
-        revenue: Number(totalRevenue.toFixed(2)),
-        numberOfSales,
-        profit: Number(profit.toFixed(2)),
-        customerCredit: Number(customerCredit.toFixed(2))
+      revenue: Number(totalRevenue.toFixed(2)),
+      numberOfSales,
+      profit: Number(profit.toFixed(2)),
+      customerCredit: Number(customerCredit.toFixed(2))
     };
   };
 
-  // Promise for today's data
-  const todayPromise = db.find({
-    selector: {
-      createdAt: { 
-        $gte: today.toISOString(), 
-        $lte: endOfDay.toISOString() 
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  });
+  try {
+    const result = await queryTypedRange(db, 'sale', yesterday.toISOString(), endOfDay.toISOString(), storeNo);
+    const todayDocs = [];
+    const yesterdayDocs = [];
 
-  // Promise for yesterday's data
-  const yesterdayPromise = db.find({
-    selector: {
-      createdAt: { 
-        $gte: yesterday.toISOString(), 
-        $lte: endOfYesterday.toISOString() 
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  });
+    for (const doc of result.docs || []) {
+      if (String(doc.createdAt || '') >= todayIso) {
+        todayDocs.push(doc);
+      } else {
+        yesterdayDocs.push(doc);
+      }
+    }
 
-  // Execute both promises concurrently
-  return Promise.all([todayPromise, yesterdayPromise])
-    .then(([todayResult, yesterdayResult]) => {
-      return {
-        success: true,
-        data: {
-          today: calculateMetrics(todayResult.docs),
-          yesterday: calculateMetrics(yesterdayResult.docs)
-        }
-      };
-    })
-    .catch(error => {
-      console.error('Error getting sales metrics:', error);
-      return { success: false, error: error.message };
-    });
+    return {
+      success: true,
+      data: {
+        today: calculateMetrics(todayDocs),
+        yesterday: calculateMetrics(yesterdayDocs)
+      }
+    };
+  } catch (error) {
+    console.error('Error getting sales metrics:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 // Function to get today's total expenses
-function getTodaysExpenses(db) {
+async function getTodaysExpenses(db, storeNo) {
   const today = new Date();
-  today.setHours(0, 0, 0, 0); // Start of today
+  today.setHours(0, 0, 0, 0);
   const endOfDay = new Date();
-  endOfDay.setHours(23, 59, 59, 999); // End of today
+  endOfDay.setHours(23, 59, 59, 999);
 
   const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1); // Start of yesterday
-  const endOfYesterday = new Date(yesterday);
-  endOfYesterday.setHours(23, 59, 59, 999); // End of yesterday
+  yesterday.setDate(yesterday.getDate() - 1);
+  const todayIso = today.toISOString();
 
-  // Promise for today's expenses
-  const todayPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: today.toISOString(),
-        $lte: endOfDay.toISOString()
-      },
-      type: "expense",
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Promise for yesterday's expenses
-  const yesterdayPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: yesterday.toISOString(),
-        $lte: endOfYesterday.toISOString()
-      },
-      type: "expense",
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Calculate total expenses from documents
   const calculateTotalExpenses = (docs) => {
-    return Number(docs.reduce((total, expense) => 
+    return Number(docs.reduce((total, expense) =>
       total + (Number(expense.amount) || 0), 0).toFixed(2));
   };
 
-  // Execute both promises concurrently
-  return Promise.all([todayPromise, yesterdayPromise])
-    .then(([todayResult, yesterdayResult]) => {
-      return {
-        success: true,
-        data: {
-          today: {
-            totalExpenses: calculateTotalExpenses(todayResult.docs)
-          },
-          yesterday: {
-            totalExpenses: calculateTotalExpenses(yesterdayResult.docs)
-          }
+  try {
+    const result = await queryTypedRange(db, 'expense', yesterday.toISOString(), endOfDay.toISOString(), storeNo);
+    const todayDocs = [];
+    const yesterdayDocs = [];
+
+    for (const doc of result.docs || []) {
+      if (String(doc.createdAt || '') >= todayIso) {
+        todayDocs.push(doc);
+      } else {
+        yesterdayDocs.push(doc);
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        today: {
+          totalExpenses: calculateTotalExpenses(todayDocs)
+        },
+        yesterday: {
+          totalExpenses: calculateTotalExpenses(yesterdayDocs)
         }
-      };
-    })
-    .catch(error => {
-      console.error('Error getting expenses:', error);
-      return { success: false, error: error.message };
-    });
+      }
+    };
+  } catch (error) {
+    console.error('Error getting expenses:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 // Function to get hourly sales data for the line chart
-function getHourlySalesData(db) {
+async function getHourlySalesData(db, storeNo) {
   const today = new Date();
-  today.setHours(0, 0, 0, 0); // Start of today
+  today.setHours(0, 0, 0, 0);
   const endOfDay = new Date();
-  endOfDay.setHours(23, 59, 59, 999); // End of today
+  endOfDay.setHours(23, 59, 59, 999);
 
-  return db.find({
-    selector: {
-      createdAt: {
-        $gte: today.toISOString(),
-        $lte: endOfDay.toISOString()
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  }).then(result => {
-    // Initialize hourly sales data
+  try {
+    const result = await queryTypedRange(db, 'sale', today.toISOString(), endOfDay.toISOString(), storeNo);
     const hourlyData = [];
     for (let hour = 7; hour <= 22; hour++) {
       hourlyData.push({
@@ -194,37 +177,26 @@ function getHourlySalesData(db) {
       });
     }
 
-    // Aggregate sales by hour
-    result.docs.forEach(sale => {
+    for (const sale of result.docs || []) {
       if (!shouldIncludeSaleInMetrics(sale)) {
-        return;
+        continue;
       }
 
       const saleHour = new Date(sale.createdAt).getHours();
-      // Find the corresponding hour index in our hourlyData array
-      const hourIndex = hourlyData.findIndex(data => {
-        const hour = parseInt(data.hour);
-        if (data.hour.includes('PM') && hour !== 12) {
-          return (hour + 12) === saleHour;
-        } else if (data.hour.includes('AM') || hour === 12) {
-          return hour === saleHour;
-        }
-        return false;
-      });
-
-      if (hourIndex !== -1) {
+      const hourIndex = saleHour - 7;
+      if (hourIndex >= 0 && hourIndex < hourlyData.length) {
         hourlyData[hourIndex].sales += getSaleNetAmount(sale);
       }
-    });
+    }
 
     return {
       success: true,
       data: hourlyData
     };
-  }).catch(error => {
+  } catch (error) {
     console.error('Error getting hourly sales data:', error);
     return { success: false, error: error.message };
-  });
+  }
 }
 
 const getAccountMethod = (account) => {
@@ -239,59 +211,23 @@ const getAccountMethod = (account) => {
 };
 
 // Function to get transaction metrics including customer credits and supplier payments
-function transactionMetrics(db, storeNo) {
+async function transactionMetrics(db, storeNo) {
   const today = new Date();
-  today.setHours(0, 0, 0, 0); // Start of today
+  today.setHours(0, 0, 0, 0);
   const endOfDay = new Date();
-  endOfDay.setHours(23, 59, 59, 999); 
+  endOfDay.setHours(23, 59, 59, 999);
 
   const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1); // Start of yesterday
-  const endOfYesterday = new Date(yesterday);
-  endOfYesterday.setHours(23, 59, 59, 999); // End of yesterday
-
-  const transactionSelector = {
-    type: "transaction",
-    state: "Active"
-  };
-
-  if (storeNo) {
-    transactionSelector.storeNo = storeNo;
-  }
+  yesterday.setDate(yesterday.getDate() - 1);
+  const todayIso = today.toISOString();
 
   const accountSelector = {
     type: "account",
-    state: "Active"
+    state: "Active",
+    ...(storeNo ? { storeNo } : {}),
   };
 
-  if (storeNo) {
-    accountSelector.storeNo = storeNo;
-  }
-
-  // Promise for today's transactions
-  const todayPromise = db.find({
-    selector: {
-      ...transactionSelector,
-      createdAt: {
-        $gte: today.toISOString(),
-        $lte: endOfDay.toISOString()
-      }
-    },
-    limit: 100000
-  });
-
-  // Promise for yesterday's transactions
-  const yesterdayPromise = db.find({
-    selector: {
-      ...transactionSelector,
-      createdAt: {
-        $gte: yesterday.toISOString(),
-        $lte: endOfYesterday.toISOString()
-      }
-    },
-    limit: 100000
-  });
-
+  const transactionsPromise = queryTypedRange(db, 'transaction', yesterday.toISOString(), endOfDay.toISOString(), storeNo);
   const accountsPromise = db.find({
     selector: accountSelector,
     limit: 9999
@@ -365,20 +301,30 @@ function transactionMetrics(db, storeNo) {
     };
   };
 
-  // Execute both promises concurrently
-  return Promise.all([todayPromise, yesterdayPromise, accountsPromise])
-    .then(([todayResult, yesterdayResult, accountsResult]) => {
+  // Execute range + accounts concurrently (single range scan for both days)
+  return Promise.all([transactionsPromise, accountsPromise])
+    .then(([transactionsResult, accountsResult]) => {
       const accountsById = (accountsResult.docs || []).reduce((acc, account) => {
         acc[account._id] = account;
         return acc;
       }, {});
+      const todayDocs = [];
+      const yesterdayDocs = [];
+
+      for (const doc of transactionsResult.docs || []) {
+        if (String(doc.createdAt || '') >= todayIso) {
+          todayDocs.push(doc);
+        } else {
+          yesterdayDocs.push(doc);
+        }
+      }
 
       return {
         success: true,
         data: {
-          today: calculateMetrics(todayResult.docs, accountsById),
-          yesterday: calculateMetrics(yesterdayResult.docs, accountsById)
-}
+          today: calculateMetrics(todayDocs, accountsById),
+          yesterday: calculateMetrics(yesterdayDocs, accountsById)
+        }
       };
     })
     .catch(error => {

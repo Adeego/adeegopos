@@ -102,6 +102,7 @@ test('Electron main enforces contextIsolation, sandbox, and safe Windows icacls 
   assert.equal(mainSource.includes('contextIsolation: true'), true);
   assert.equal(mainSource.includes('nodeIntegration: false'), true);
   assert.equal(mainSource.includes('sandbox: true'), true);
-  assert.equal(mainSource.includes("execFileSync('icacls'"), true);
+  assert.equal(/execFile(?:Sync)?\('icacls'/.test(mainSource), true);
   assert.equal(mainSource.includes('execSync(`icacls'), false);
+  assert.equal(mainSource.includes('exec(`icacls'), false);
 });

@@ -7,6 +7,25 @@ const {
 } = require('../postingService');
 const journalService = require('./journalService');
 
+const SALES_HISTORY_INDEX = ['sales-history', 'sales-history-index'];
+const financeReportIndexPromises = new WeakMap();
+
+async function ensureFinanceHistoryIndex(db) {
+  if (typeof db?.createIndex !== 'function') return false;
+  if (!financeReportIndexPromises.has(db)) {
+    const promise = db.createIndex({
+      index: { fields: ['storeNo', 'type', 'state', 'createdAt'] },
+      ddoc: SALES_HISTORY_INDEX[0],
+      name: SALES_HISTORY_INDEX[1],
+    }).then(() => true).catch(() => {
+      financeReportIndexPromises.delete(db);
+      return false;
+    });
+    financeReportIndexPromises.set(db, promise);
+  }
+  return financeReportIndexPromises.get(db);
+}
+
 function roundMoney(value) {
   return Number(toNumber(value).toFixed(2));
 }
@@ -47,6 +66,7 @@ async function getMonthlyProfitLoss(db, options = {}) {
     const to = normalizeReportDate(toDate, new Date(now.getFullYear(), now.getMonth() + 1, 0));
     to.setHours(23, 59, 59, 999);
 
+    const canUseIndex = await ensureFinanceHistoryIndex(db);
     const salesPromise = db.find({
       selector: {
         storeNo,
@@ -57,6 +77,7 @@ async function getMonthlyProfitLoss(db, options = {}) {
           $lte: to.toISOString(),
         },
       },
+      ...(canUseIndex ? { use_index: SALES_HISTORY_INDEX } : {}),
       limit: 100000,
     });
 
@@ -70,6 +91,7 @@ async function getMonthlyProfitLoss(db, options = {}) {
           $lte: to.toISOString(),
         },
       },
+      ...(canUseIndex ? { use_index: SALES_HISTORY_INDEX } : {}),
       limit: 100000,
     });
 
@@ -212,8 +234,6 @@ function incomeStatement(db, fromDate, toDate) {
       let mpesaSales = 0;
       let creditSales = 0;
       let totalCOGS = 0;
-
-      console.log(salesResult.docs)
 
       salesResult.docs.forEach(sale => {
         const totalAmount = Number(sale.totalAmount) || 0;

@@ -1,4 +1,11 @@
-const escpos = require('escpos');
+let escpos;
+function getEscpos() {
+  if (!escpos) {
+    escpos = require('escpos');
+    if (!escpos.Network) escpos.Network = require('escpos-network');
+  }
+  return escpos;
+}
 
 function formatDate(date) {
   if (!date) return '';
@@ -97,8 +104,9 @@ function openAndPrint(render) {
       reject(new Error('Printer not initialized'));
       return;
     }
-    const device = new escpos.Network(configured.device.address, configured.device.port);
-    const printer = new escpos.Printer(device);
+    const escposLib = getEscpos();
+    const device = new escposLib.Network(configured.device.address, configured.device.port);
+    const printer = new escposLib.Printer(device);
     device.open((error) => {
       if (error) {
         reject(new Error('Failed to open printer connection'));

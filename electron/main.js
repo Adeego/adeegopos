@@ -34,21 +34,32 @@ if (!app.isPackaged) {
 const { openPouchDB } = require("./pouchSync");
 const setupIpcHandlers = require("./ipcHandlers");
 const { autoUpdater } = require("electron-updater");
-const { execFileSync } = require('child_process');
-const escpos = require('escpos');
-escpos.Network = require('escpos-network');
-const Evilscan = require('evilscan');
+const { execFile } = require('child_process');
+const nodeNet = require('net');
+
+let escpos;
+function getEscpos() {
+  if (!escpos) {
+    escpos = require('escpos');
+    escpos.Network = require('escpos-network');
+  }
+  return escpos;
+}
 
 let serve;
 let pouch;
 let mainWindow;
 let printer; // Store printer connection
 
-// Disable hardware acceleration
-app.disableHardwareAcceleration();
+// Allow opting out of GPU acceleration only on problematic legacy graphics drivers
+if (process.env.ADEEGO_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
 
 let device;
 const PRINTER_PORT = 9100;
+const PRINTER_SCAN_CONCURRENCY = 32;
+const PRINTER_SCAN_TIMEOUT_MS = 500;
 
 function detectLocalPrinterSubnet() {
   const configuredSubnet = String(process.env.ADEEGO_PRINTER_SUBNET || '').trim();
@@ -68,10 +79,72 @@ function detectLocalPrinterSubnet() {
   return '192.168.8.0/24';
 }
 
+function parseSubnetHosts(target) {
+  const trimmed = String(target || '').trim();
+  if (!trimmed) return [];
+
+  const cidrMatch = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+  if (cidrMatch) {
+    const prefix = `${cidrMatch[1]}.${cidrMatch[2]}.${cidrMatch[3]}`;
+    const mask = Number(cidrMatch[5]);
+    if (mask >= 24 && mask <= 32) {
+      const hostCount = Math.max(1, (1 << (32 - mask)) - 2);
+      const baseLastOctet = Number(cidrMatch[4]) & (~((1 << (32 - mask)) - 1) & 255);
+      const start = mask === 32 ? Number(cidrMatch[4]) : baseLastOctet + 1;
+      const end = mask === 32 ? Number(cidrMatch[4]) : Math.min(254, baseLastOctet + hostCount);
+      const hosts = [];
+      for (let octet = start; octet <= end; octet += 1) {
+        hosts.push(`${prefix}.${octet}`);
+      }
+      return hosts;
+    }
+  }
+
+  const rangeMatch = trimmed.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})-(\d{1,3})$/);
+  if (rangeMatch) {
+    const start = Math.max(1, Math.min(254, Number(rangeMatch[2])));
+    const end = Math.max(start, Math.min(254, Number(rangeMatch[3])));
+    const hosts = [];
+    for (let octet = start; octet <= end; octet += 1) {
+      hosts.push(`${rangeMatch[1]}.${octet}`);
+    }
+    return hosts;
+  }
+
+  if (nodeNet.isIPv4(trimmed)) {
+    return [trimmed];
+  }
+
+  return [];
+}
+
+function probeTcpPort(ip, port, timeoutMs = PRINTER_SCAN_TIMEOUT_MS, activeSockets = null) {
+  return new Promise((resolve) => {
+    const socket = new nodeNet.Socket();
+    let settled = false;
+
+    const finish = (isOpen) => {
+      if (settled) return;
+      settled = true;
+      if (activeSockets) activeSockets.delete(socket);
+      socket.destroy();
+      resolve(isOpen);
+    };
+
+    if (activeSockets) activeSockets.add(socket);
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    socket.connect(port, ip);
+  });
+}
+
 function connectPrinterAtIp(ip, port = PRINTER_PORT) {
-  device = new escpos.Network(ip, port);
+  const escposLib = getEscpos();
+  device = new escposLib.Network(ip, port);
   const printerOptions = { encoding: "GB18030" };
-  printer = new escpos.Printer(device, printerOptions);
+  printer = new escposLib.Printer(device, printerOptions);
   global.printer = { printer, device };
   console.log(`Printer connected at ${ip}:${port}`);
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -86,40 +159,46 @@ async function findAndConnectPrinter() {
     return;
   }
 
-  return new Promise((resolve, reject) => {
-    const targetSubnet = detectLocalPrinterSubnet();
-    const options = {
-      target: targetSubnet,
-      port: String(PRINTER_PORT),
-      status: 'O', // Look for open ports
-    };
+  const targetSubnet = detectLocalPrinterSubnet();
+  const hosts = parseSubnetHosts(targetSubnet);
+  if (hosts.length === 0) {
+    throw new Error(`Invalid printer subnet target: ${targetSubnet}`);
+  }
 
-    const scanner = new Evilscan(options);
-    let found = false;
+  console.log(`Scanning for network printer on ${targetSubnet}...`);
+  let nextIndex = 0;
+  let foundIp = null;
+  const activeSockets = new Set();
 
-    scanner.on('result', (data) => {
-      if (data.status === 'open' && !found) {
-        found = true; // Prevent multiple connections from the same scan
-        console.log(`Found printer at ${data.ip}:${data.port}`);
-        connectPrinterAtIp(data.ip, data.port);
-        scanner.abort(); // Stop scanning once found
-        resolve();
+  const abortRemaining = () => {
+    for (const socket of activeSockets) {
+      socket.destroy();
+    }
+    activeSockets.clear();
+  };
+
+  const worker = async () => {
+    while (!foundIp && nextIndex < hosts.length) {
+      const ip = hosts[nextIndex];
+      nextIndex += 1;
+      const isOpen = await probeTcpPort(ip, PRINTER_PORT, PRINTER_SCAN_TIMEOUT_MS, activeSockets);
+      if (isOpen && !foundIp) {
+        foundIp = ip;
+        abortRemaining();
+        return;
       }
-    });
+    }
+  };
 
-    scanner.on('error', (err) => {
-      reject(new Error(`Network scan error: ${err.toString()}`));
-    });
+  const workerCount = Math.min(PRINTER_SCAN_CONCURRENCY, hosts.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
-    scanner.on('done', () => {
-      if (!found) {
-        reject(new Error(`No open printer port found on ${targetSubnet}.`));
-      }
-    });
+  if (!foundIp) {
+    throw new Error(`No open printer port found on ${targetSubnet}.`);
+  }
 
-    console.log(`Scanning for network printer on ${targetSubnet}...`);
-    scanner.run();
-  });
+  console.log(`Found printer at ${foundIp}:${PRINTER_PORT}`);
+  connectPrinterAtIp(foundIp, PRINTER_PORT);
 }
 
 async function connectPrinterWithRetry(retries = 3, delay = 5000) {
@@ -244,18 +323,25 @@ autoUpdater.on("update-downloaded", async (_event, releaseNotes, releaseName) =>
 autoUpdater.logger = require('electron-log');
 autoUpdater.logger.transports.file.level = 'debug';
 
-// Ensure proper permissions for auto-updater
+// Ensure proper permissions for auto-updater without blocking window creation
 function ensureAutoUpdaterPermissions() {
   const appUpdateDir = path.join(app.getPath('userData'), 'update');
+  const markerPath = path.join(appUpdateDir, '.acl-ready');
   try {
     if (!fs.existsSync(appUpdateDir)) {
       fs.mkdirSync(appUpdateDir, { recursive: true });
     }
     fs.accessSync(appUpdateDir, fs.constants.W_OK);
-    
-    // Grant full control to Users group on Windows without shell interpolation
-    if (process.platform === 'win32') {
-      execFileSync('icacls', [appUpdateDir, '/grant', 'Users:F', '/T']);
+
+    // Grant full control to Users group on Windows once, asynchronously
+    if (process.platform === 'win32' && !fs.existsSync(markerPath)) {
+      execFile('icacls', [appUpdateDir, '/grant', 'Users:F', '/T'], { windowsHide: true }, (err) => {
+        if (err) {
+          autoUpdater.logger.error('Error ensuring auto-updater permissions:', err);
+          return;
+        }
+        fs.writeFile(markerPath, 'ok\n', () => {});
+      });
     }
   } catch (err) {
     autoUpdater.logger.error('Error ensuring auto-updater permissions:', err);
@@ -297,13 +383,12 @@ function prepareForUpdate() {
 
 app.on("ready", async () => {
   try {
-    ensureAutoUpdaterPermissions();
-    createWindow();
-
     pouch = openPouchDB();
     console.log("PouchDB opened successfully");
 
+    createWindow();
     setupIpcHandlers(ipcMain, pouch, mainWindow);
+    ensureAutoUpdaterPermissions();
 
     // Connect to printer in the background so Windows startup is never blocked
     connectPrinterWithRetry().catch((err) => {

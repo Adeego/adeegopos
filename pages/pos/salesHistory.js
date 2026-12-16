@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -89,12 +89,14 @@ export default function SalesHistory() {
   const [error, setError] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [rowsPerPage, setRowsPerPage] = useState(20);
+  const lastFetchAtRef = useRef(0);
 
   const fetchSales = useCallback(async () => {
     if (!storeNo) {
       return;
     }
 
+    lastFetchAtRef.current = Date.now();
     setIsLoading(true);
     setError(null);
     try {
@@ -136,17 +138,26 @@ export default function SalesHistory() {
       return undefined;
     }
 
+    let syncRefreshTimer = null;
     window.electronAPI.getSyncStatus?.().then(setSyncStatus).catch(() => {});
     const removeSyncListener = window.electronAPI.onSyncStatusChanged?.((status) => {
       setSyncStatus(status);
       if (status.direction === 'pull' && status.salesChanged) {
-        fetchSales();
+        if (syncRefreshTimer) clearTimeout(syncRefreshTimer);
+        syncRefreshTimer = setTimeout(() => {
+          fetchSales();
+        }, 1500);
       }
     });
-    const refreshOnFocus = () => fetchSales();
+    const refreshOnFocus = () => {
+      if (Date.now() - lastFetchAtRef.current >= 15000) {
+        fetchSales();
+      }
+    };
     window.addEventListener('focus', refreshOnFocus);
 
     return () => {
+      if (syncRefreshTimer) clearTimeout(syncRefreshTimer);
       removeSyncListener?.();
       window.removeEventListener('focus', refreshOnFocus);
     };

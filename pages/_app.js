@@ -1,4 +1,5 @@
 import "@/styles/globals.css";
+import dynamic from "next/dynamic";
 import Sidebar from "@/components/sidebar";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import useStaffStore from "@/stores/staffStore";
@@ -10,12 +11,30 @@ import { Toaster } from "@/components/ui/toaster";
 import { Wifi, WifiOff, ArrowLeft, Menu, Bot } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ProfileDialog from "@/components/staff/profileDialog";
-import { MessageDialog } from "@/components/wholesalerComps/messages";
 import { ReminderDialog } from "@/components/reminders/ReminderDialog";
 import Image from 'next/image';
 import posLogo from '@/assets/pos.png';
-import ChatPanel from '@/components/aiAssistant/ChatPanel';
 import { can, canAccessRoute, getDefaultRoute, getUiSections, normalizeStaff } from "@/lib/rbac";
+
+const ChatPanel = dynamic(() => import('@/components/aiAssistant/ChatPanel'), { ssr: false });
+const MessageDialog = dynamic(
+  () => import('@/components/wholesalerComps/messages').then((mod) => mod.MessageDialog),
+  { ssr: false }
+);
+
+function SplashScreen() {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-white">
+      <Image
+        src={posLogo}
+        alt="POS Logo"
+        width={200}
+        height={200}
+        className="animate-pulse rounded-3xl"
+      />
+    </div>
+  );
+}
 
 export default function App({ Component, pageProps }) {
   const staff = useStaffStore((state) => state.staff);
@@ -135,18 +154,6 @@ export default function App({ Component, pageProps }) {
     };
   }, [staff, normalizedStaff, wsinfo, router, isStaffLoaded, isWsinfoLoaded]);
 
-  const SplashScreen = () => (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-white">
-      <Image
-        src={posLogo}
-        alt="POS Logo"
-        width={200}
-        height={200}
-        className="animate-pulse rounded-3xl"
-      />
-    </div>
-  );
-
   const AccessDenied = () => (
     <div className="min-h-[calc(100vh-90px)] flex items-center justify-center">
       <div className="max-w-md rounded-md border bg-white p-6 text-center shadow-sm">
@@ -170,7 +177,7 @@ export default function App({ Component, pageProps }) {
       {wsinfo._id && staff._id && isSubscriptionValid && <Sidebar />}
       <div className="min-w-0 p-4 flex-1 bg-muted/50">
         {wsinfo._id && staff._id && (
-          <header className="flex items-center justify-between px-4 h-[50px] bg-white/80 backdrop-blur-sm z-40 mb-2 rounded-md border ">
+          <header className="flex items-center justify-between px-4 h-[50px] bg-white/95 z-40 mb-2 rounded-md border ">
             <div className="flex items-center">
               <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
                 <SheetTrigger asChild>
@@ -201,12 +208,12 @@ export default function App({ Component, pageProps }) {
       </div>
       <div className="fixed bottom-4 right-4 z-50">
         {isOnline ? (
-          <Badge variant="secondary" className="bg-white/10 backdrop-blur-sm scale-80 p-0">
+          <Badge variant="secondary" className="bg-white/90 scale-80 p-0">
             <Wifi size={14} />
             <p className="ml-1 text-sm">Online</p>
           </Badge>
         ) : (
-          <Badge variant="secondary" className="bg-white/10 backdrop-blur-sm scale-80 p-0">
+          <Badge variant="secondary" className="bg-white/90 scale-80 p-0">
             <WifiOff size={14} />
             <p className="ml-1 text-sm">Offline</p>
           </Badge>
@@ -217,7 +224,7 @@ export default function App({ Component, pageProps }) {
 
       {showAiButton && (
         <>
-          <ChatPanel open={isChatOpen} onClose={() => setIsChatOpen(false)} />
+          {isChatOpen && <ChatPanel open={isChatOpen} onClose={() => setIsChatOpen(false)} />}
           {!isChatOpen && (
             <button
               onClick={() => setIsChatOpen(true)}

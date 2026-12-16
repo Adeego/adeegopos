@@ -324,7 +324,7 @@ async function buildSaleJournalSpec(db, sale = {}, options = {}) {
   if (sale.status === 'voided') return null;
 
   const lines = [];
-  const accountMap = await getAccountCodeMap(db, storeNo, options);
+  const accountMap = sale.paid === true ? await getAccountCodeMap(db, storeNo, options) : new Map();
   const isReturn = sale.saleType === 'RETURN SALE' || toNumber(sale.totalAmount) < 0;
 
   for (const payment of getSalePaymentBreakdown(sale)) {

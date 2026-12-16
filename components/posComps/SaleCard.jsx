@@ -4,7 +4,7 @@ import useWsinfoStore from '@/stores/wsinfo';
 import useStaffStore from '@/stores/staffStore';
 import useDraftSalesStore from '@/stores/draftSales';
 import SelectedProductsTable from './SelectedProductsTable';
-import ProductSearch from './ProductSearch';
+import ProductSearch, { invalidateProductCache } from './ProductSearch';
 import Draft from './sale/draft';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -34,7 +34,7 @@ const getPositiveQuantity = (value) => {
 };
 
 const CUSTOMER_RESULT_LIMIT = 50;
-const CUSTOMER_CACHE_TTL_MS = 30 * 1000;
+const CUSTOMER_CACHE_TTL_MS = 5 * 60 * 1000;
 const customerCacheByStore = new Map();
 
 const normalizeCustomerText = (value) => String(value || '').trim().toLowerCase();
@@ -770,6 +770,7 @@ function SaleCard() {
       const result = await window.electronAPI.realmOperation('createSale', saleData);
       if (result.success) {
         console.log("Sale created successfully:", result.sale);
+        invalidateProductCache(storeNo);
         handleClearSale();
         setSaleDetail(false);
         toast({

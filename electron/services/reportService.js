@@ -7,20 +7,53 @@ const {
   toNumber,
 } = require('./postingService');
 
+const SALES_HISTORY_INDEX = ['sales-history', 'sales-history-index'];
+const reportIndexPromises = new WeakMap();
+
+async function ensureStoreHistoryIndex(db) {
+  if (typeof db?.createIndex !== 'function') return false;
+  if (!reportIndexPromises.has(db)) {
+    const promise = db.createIndex({
+      index: { fields: ['storeNo', 'type', 'state', 'createdAt'] },
+      ddoc: SALES_HISTORY_INDEX[0],
+      name: SALES_HISTORY_INDEX[1],
+    }).then(() => true).catch(() => {
+      reportIndexPromises.delete(db);
+      return false;
+    });
+    reportIndexPromises.set(db, promise);
+  }
+  return reportIndexPromises.get(db);
+}
+
+async function queryReportRange(db, type, fromIso, toIso, storeNo) {
+  const canUseIndex = Boolean(storeNo) && await ensureStoreHistoryIndex(db);
+  return db.find({
+    selector: {
+      ...(storeNo ? { storeNo } : {}),
+      type,
+      state: 'Active',
+      createdAt: {
+        $gte: fromIso,
+        $lte: toIso,
+      },
+    },
+    ...(canUseIndex ? { use_index: SALES_HISTORY_INDEX } : {}),
+    limit: 100000,
+  });
+}
+
 // Function to get sales metrics for a specific date range
-function getSalesMetricsReport(db, fromDate, toDate) {
-  // Ensure dates are Date objects
+async function getSalesMetricsReport(db, fromDate, toDate, storeNo) {
   const start = new Date(fromDate);
   start.setHours(0, 0, 0, 0);
   const end = new Date(toDate);
   end.setHours(23, 59, 59, 999);
 
-  // Previous period for comparison
   const periodDuration = end.getTime() - start.getTime();
   const prevStart = new Date(start.getTime() - periodDuration);
-  const prevEnd = new Date(end.getTime() - periodDuration);
+  const startIso = start.toISOString();
 
-  // Function to calculate metrics from sales documents
   const calculateMetrics = (docs) => {
     let totalRevenue = 0;
     let totalCost = 0;
@@ -33,11 +66,8 @@ function getSalesMetricsReport(db, fromDate, toDate) {
       }
 
       numberOfSales += 1;
-
-      // Calculate revenue
       totalRevenue += getSaleNetAmount(sale);
 
-      // Calculate customer credit (total revenue from credit sales)
       const sign = getSaleNetAmount(sale) < 0 ? -1 : 1;
       getSalePaymentBreakdown(sale).forEach((payment) => {
         if (payment.method === 'CREDIT') {
@@ -45,224 +75,147 @@ function getSalesMetricsReport(db, fromDate, toDate) {
         }
       });
 
-      // Calculate total cost of products
       totalCost += getSaleNetCost(sale);
     });
 
-    // Calculate profit
     const profit = totalRevenue - totalCost;
 
     return {
-        revenue: Number(totalRevenue.toFixed(2)),
-        numberOfSales,
-        profit: Number(profit.toFixed(2)),
-        customerCredit: Number(customerCredit.toFixed(2))
+      revenue: Number(totalRevenue.toFixed(2)),
+      numberOfSales,
+      profit: Number(profit.toFixed(2)),
+      customerCredit: Number(customerCredit.toFixed(2))
     };
   };
 
-  // Promise for current period's data
-  const currentPeriodPromise = db.find({
-    selector: {
-      createdAt: { 
-        $gte: start.toISOString(), 
-        $lte: end.toISOString() 
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  });
+  try {
+    const result = await queryReportRange(db, 'sale', prevStart.toISOString(), end.toISOString(), storeNo);
+    const currentDocs = [];
+    const previousDocs = [];
 
-  // Promise for previous period's data
-  const previousPeriodPromise = db.find({
-    selector: {
-      createdAt: { 
-        $gte: prevStart.toISOString(), 
-        $lte: prevEnd.toISOString() 
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  });
+    for (const doc of result.docs || []) {
+      if (String(doc.createdAt || '') >= startIso) {
+        currentDocs.push(doc);
+      } else {
+        previousDocs.push(doc);
+      }
+    }
 
-  // Execute both promises concurrently
-  return Promise.all([currentPeriodPromise, previousPeriodPromise])
-    .then(([currentResult, previousResult]) => {
-      return {
-        success: true,
-        data: {
-          currentPeriod: calculateMetrics(currentResult.docs),
-          previousPeriod: calculateMetrics(previousResult.docs)
-        }
-      };
-    })
-    .catch(error => {
-      console.error('Error getting sales metrics:', error);
-      return { success: false, error: error.message };
-    });
+    return {
+      success: true,
+      data: {
+        currentPeriod: calculateMetrics(currentDocs),
+        previousPeriod: calculateMetrics(previousDocs)
+      }
+    };
+  } catch (error) {
+    console.error('Error getting sales metrics:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 // Function to get expenses for a specific date range
-function getExpensesReport(db, fromDate, toDate) {
-  // Ensure dates are Date objects
+async function getExpensesReport(db, fromDate, toDate, storeNo) {
   const start = new Date(fromDate);
   start.setHours(0, 0, 0, 0);
   const end = new Date(toDate);
   end.setHours(23, 59, 59, 999);
 
-  // Previous period for comparison
   const periodDuration = end.getTime() - start.getTime();
   const prevStart = new Date(start.getTime() - periodDuration);
-  const prevEnd = new Date(end.getTime() - periodDuration);
+  const startIso = start.toISOString();
 
-  // Promise for current period's expenses
-  const currentPeriodPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: start.toISOString(),
-        $lte: end.toISOString()
-      },
-      type: "expense",
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Promise for previous period's expenses
-  const previousPeriodPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: prevStart.toISOString(),
-        $lte: prevEnd.toISOString()
-      },
-      type: "expense",
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Calculate total expenses from documents
   const calculateTotalExpenses = (docs) => {
-    return Number(docs.reduce((total, expense) => 
+    return Number(docs.reduce((total, expense) =>
       total + (Number(expense.amount) || 0), 0).toFixed(2));
   };
 
-  // Execute both promises concurrently
-  return Promise.all([currentPeriodPromise, previousPeriodPromise])
-    .then(([currentResult, previousResult]) => {
-      return {
-        success: true,
-        data: {
-          currentPeriod: {
-            totalExpenses: calculateTotalExpenses(currentResult.docs)
-          },
-          previousPeriod: {
-            totalExpenses: calculateTotalExpenses(previousResult.docs)
-          }
+  try {
+    const result = await queryReportRange(db, 'expense', prevStart.toISOString(), end.toISOString(), storeNo);
+    const currentDocs = [];
+    const previousDocs = [];
+
+    for (const doc of result.docs || []) {
+      if (String(doc.createdAt || '') >= startIso) {
+        currentDocs.push(doc);
+      } else {
+        previousDocs.push(doc);
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        currentPeriod: {
+          totalExpenses: calculateTotalExpenses(currentDocs)
+        },
+        previousPeriod: {
+          totalExpenses: calculateTotalExpenses(previousDocs)
         }
-      };
-    })
-    .catch(error => {
-      console.error('Error getting expenses:', error);
-      return { success: false, error: error.message };
-    });
+      }
+    };
+  } catch (error) {
+    console.error('Error getting expenses:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 // Function to get daily sales data for a specific date range
-function getDailySalesReport(db, fromDate, toDate) {
-  // Ensure dates are Date objects
+async function getDailySalesReport(db, fromDate, toDate, storeNo) {
   const start = new Date(fromDate);
   start.setHours(0, 0, 0, 0);
   const end = new Date(toDate);
   end.setHours(23, 59, 59, 999);
 
-  return db.find({
-    selector: {
-      createdAt: {
-        $gte: start.toISOString(),
-        $lte: end.toISOString()
-      },
-      type: "sale",
-      state: "Active"
-    },
-    limit: 100000
-  }).then(result => {
-    // Initialize daily sales data
+  try {
+    const result = await queryReportRange(db, 'sale', start.toISOString(), end.toISOString(), storeNo);
     const dailyData = [];
+    const dayMap = new Map();
     const currentDate = new Date(start);
 
     while (currentDate <= end) {
-      dailyData.push({
-        date: currentDate.toISOString().split('T')[0], // YYYY-MM-DD format
+      const entry = {
+        date: currentDate.toISOString().split('T')[0],
         sales: 0
-      });
+      };
+      dailyData.push(entry);
+      dayMap.set(entry.date, entry);
       currentDate.setDate(currentDate.getDate() + 1);
     }
 
-    // Aggregate sales by day
-    result.docs.forEach(sale => {
+    for (const sale of result.docs || []) {
       if (!shouldIncludeSaleInMetrics(sale)) {
-        return;
+        continue;
       }
 
       const saleDate = new Date(sale.createdAt).toISOString().split('T')[0];
-      const dayIndex = dailyData.findIndex(data => data.date === saleDate);
-
-      if (dayIndex !== -1) {
-        dailyData[dayIndex].sales += getSaleNetAmount(sale);
+      const bucket = dayMap.get(saleDate);
+      if (bucket) {
+        bucket.sales += getSaleNetAmount(sale);
       }
-    });
+    }
+
     return {
       success: true,
       data: dailyData
     };
-  }).catch(error => {
+  } catch (error) {
     console.error('Error getting daily sales data:', error);
     return { success: false, error: error.message };
-  });
+  }
 }
 
 // Function to get transaction metrics for a specific date range
-function getTransactionMetricsReport(db, fromDate, toDate) {
-  // Ensure dates are Date objects
+async function getTransactionMetricsReport(db, fromDate, toDate, storeNo) {
   const start = new Date(fromDate);
   start.setHours(0, 0, 0, 0);
   const end = new Date(toDate);
   end.setHours(23, 59, 59, 999);
 
-  // Previous period for comparison
   const periodDuration = end.getTime() - start.getTime();
   const prevStart = new Date(start.getTime() - periodDuration);
-  const prevEnd = new Date(end.getTime() - periodDuration);
+  const startIso = start.toISOString();
 
-  // Promise for current period's transactions
-  const currentPeriodPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: start.toISOString(),
-        $lte: end.toISOString()
-      },
-      type: "transaction", 
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Promise for previous period's transactions
-  const previousPeriodPromise = db.find({
-    selector: {
-      createdAt: {
-        $gte: prevStart.toISOString(),
-        $lte: prevEnd.toISOString()
-      },
-      type: "transaction",
-      state: "Active"
-    },
-    limit: 100000
-  });
-
-  // Function to calculate transaction metrics from documents
   const calculateMetrics = (docs) => {
     let customerCredits = 0;
     let supplierPayments = 0;
@@ -272,37 +225,44 @@ function getTransactionMetricsReport(db, fromDate, toDate) {
         return;
       }
 
-      // Calculate customer credits
       if (transaction.source === 'customer') {
         customerCredits += toNumber(transaction.amount);
       }
-      // Calculate supplier payments
       if (transaction.destination === 'supplier') {
         supplierPayments += toNumber(transaction.amount);
       }
     });
 
     return {
-        customerCredits: Number(customerCredits.toFixed(2)),
-        supplierPayments: Number(supplierPayments.toFixed(2))
+      customerCredits: Number(customerCredits.toFixed(2)),
+      supplierPayments: Number(supplierPayments.toFixed(2))
     };
   };
 
-  // Execute both promises concurrently
-  return Promise.all([currentPeriodPromise, previousPeriodPromise])
-    .then(([currentResult, previousResult]) => {
-      return {
-        success: true,
-        data: {
-          currentPeriod: calculateMetrics(currentResult.docs),
-          previousPeriod: calculateMetrics(previousResult.docs)
-        }
-      };
-    })
-    .catch(error => {
-      console.error('Error getting transaction metrics:', error);
-      return { success: false, error: error.message };
-    });
+  try {
+    const result = await queryReportRange(db, 'transaction', prevStart.toISOString(), end.toISOString(), storeNo);
+    const currentDocs = [];
+    const previousDocs = [];
+
+    for (const doc of result.docs || []) {
+      if (String(doc.createdAt || '') >= startIso) {
+        currentDocs.push(doc);
+      } else {
+        previousDocs.push(doc);
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        currentPeriod: calculateMetrics(currentDocs),
+        previousPeriod: calculateMetrics(previousDocs)
+      }
+    };
+  } catch (error) {
+    console.error('Error getting transaction metrics:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 module.exports = {

@@ -218,178 +218,59 @@ function openPouchDB() {
 }
 
 function setupIndexes() {
-  // Define the index fields for products - Optimized for store-first filtering
-  const productIndexFields = ['storeNo', 'type', 'state', 'name'];
-  // Define the index fields for customers
-  const customerIndexFields = ['name', 'phoneNumber', 'state', 'type', 'createdAt', 'storeNo'];
-  // Define the index fields for general use
-  const generalIndexFields = ['createdAt', 'type', 'state', 'storeNo'];
-
-  const specificIdIndexFields = ['type', 'state', '_id', 'createdAt', 'storeNo'];
-  const salesHistoryIndexFields = ['storeNo', 'type', 'state', 'createdAt'];
-  const transactionHistoryIndexFields = ['storeNo', 'type', 'state', 'createdAt'];
-  const customerActivityIndexes = [
-    ['customer-sales-original', 'customer-sales-original-index', ['storeNo', 'type', 'state', 'customerId', 'createdAt']],
-    ['customer-sales-current', 'customer-sales-current-index', ['storeNo', 'type', 'state', 'currentCustomerId', 'createdAt']],
-    ['customer-transactions-from', 'customer-transactions-from-index', ['storeNo', 'type', 'state', 'from', 'createdAt']],
-    ['customer-transactions-to', 'customer-transactions-to-index', ['storeNo', 'type', 'state', 'to', 'createdAt']],
-    ['customer-ledger', 'customer-ledger-index', ['storeNo', 'type', 'state', 'entityType', 'entityId', 'bucket', 'createdAt']],
+  const desiredIndexes = [
+    { ddoc: 'store-products', name: 'store-products-index', fields: ['storeNo', 'type', 'state', 'name'] },
+    { ddoc: 'sales-history', name: 'sales-history-index', fields: ['storeNo', 'type', 'state', 'createdAt'] },
+    { ddoc: 'unpaid-sales', name: 'unpaid-sales-index', fields: ['storeNo', 'type', 'state', 'paid', 'createdAt'] },
+    { ddoc: 'register-sessions', name: 'register-sessions-index', fields: ['storeNo', 'type', 'state', 'status'] },
+    { ddoc: 'register-sales', name: 'register-sales-index', fields: ['storeNo', 'type', 'state', 'registerSessionId'] },
+    { ddoc: 'customer-sales-original', name: 'customer-sales-original-index', fields: ['storeNo', 'type', 'state', 'customerId', 'createdAt'] },
+    { ddoc: 'customer-sales-current', name: 'customer-sales-current-index', fields: ['storeNo', 'type', 'state', 'currentCustomerId', 'createdAt'] },
+    { ddoc: 'customer-transactions-from', name: 'customer-transactions-from-index', fields: ['storeNo', 'type', 'state', 'from', 'createdAt'] },
+    { ddoc: 'customer-transactions-to', name: 'customer-transactions-to-index', fields: ['storeNo', 'type', 'state', 'to', 'createdAt'] },
+    { ddoc: 'customer-ledger', name: 'customer-ledger-index', fields: ['storeNo', 'type', 'state', 'entityType', 'entityId', 'bucket', 'createdAt'] },
   ];
 
-  // Check if the product index already exists
-  localDB.getIndexes().then((result) => {
-    const productIndexExists = result.indexes.some(index => 
-      index.def && index.def.fields && index.def.fields.length === productIndexFields.length &&
-      index.def.fields.every((field, i) => field === productIndexFields[i])
+  // Single getIndexes() scan instead of 7 parallel calls; also cleans up exact duplicate design docs
+  const obsoleteDdocs = new Set(['_design/transaction-history', '_design/shift-sales']);
+
+  return localDB.getIndexes().then(async (result) => {
+    const existing = result.indexes || [];
+    const existingByName = new Set(existing.map((idx) => idx.name));
+    const existingFieldSignatures = new Set(
+      existing
+        .map((idx) => (idx.def?.fields || []).map((f) => (typeof f === 'string' ? f : Object.keys(f)[0])).join('|'))
+        .filter(Boolean)
     );
 
-    if (!productIndexExists) {
-      // Create the product index if it does not exist
-      return localDB.createIndex({
-        index: {
-          fields: productIndexFields
-        }
-      }).then(() => {
-        console.log('Product index created successfully');
-      }).catch((error) => {
-        console.error('Error creating product index:', error);
-      });
-    } else {
-      console.log('Product index already exists');
-    }
-  }).catch((error) => {
-    console.error('Error checking product indexes:', error);
-  });
-
-  // Check if the customer index already exists
-  localDB.getIndexes().then((result) => {
-    const customerIndexExists = result.indexes.some(index => 
-      index.def && index.def.fields && index.def.fields.length === customerIndexFields.length &&
-      index.def.fields.every((field, i) => field === customerIndexFields[i])
-    );
-
-    if (!customerIndexExists) {
-      // Create the customer index if it does not exist
-      return localDB.createIndex({
-        index: {
-          fields: customerIndexFields
-        }
-      }).then(() => {
-        console.log('Customer index created successfully');
-      }).catch((error) => {
-        console.error('Error creating customer index:', error);
-      });
-    } else {
-      console.log('Customer index already exists');
-    }
-  }).catch((error) => {
-    console.error('Error checking customer indexes:', error);
-  });
-
-  // Check if the general index already exists
-  localDB.getIndexes().then((result) => {
-    const generalIndexExists = result.indexes.some(index => 
-      index.def && index.def.fields && index.def.fields.length === generalIndexFields.length &&
-      index.def.fields.every((field, i) => field === generalIndexFields[i])
-    );
-
-    if (!generalIndexExists) {
-      // Create the general index if it does not exist
-      return localDB.createIndex({
-        index: {
-          fields: generalIndexFields
-        }
-      }).then(() => {
-        console.log('General index created successfully');
-      }).catch((error) => {
-        console.error('Error creating general index:', error);
-      });
-    } else {
-      console.log('General index already exists');
-    }
-  }).catch((error) => {
-    console.error('Error checking general indexes:', error);
-  });
-
-  // Check if the specific ID index already exists
-  localDB.getIndexes().then((result) => {
-    const specificIdIndexExists = result.indexes.some(index => 
-      index.def && index.def.fields && index.def.fields.length === specificIdIndexFields.length &&
-      index.def.fields.every((field, i) => field === specificIdIndexFields[i])
-    );
-
-    if (!specificIdIndexExists) {
-      // Create the specific ID index if it does not exist
-      return localDB.createIndex({
-        index: {
-          fields: specificIdIndexFields
-        }
-      }).then(() => {
-        console.log('Specific ID index created successfully');
-      }).catch((error) => {
-        console.error('Error creating specific ID index:', error);
-      });
-    } else {
-      console.log('Specific ID index already exists');
-    }
-  }).catch((error) => {
-    console.error('Error checking specific ID indexes:', error);
-  });
-
-  localDB.getIndexes().then((result) => {
-    const salesHistoryIndexExists = result.indexes.some(index => index.name === 'sales-history-index');
-
-    if (!salesHistoryIndexExists) {
-      return localDB.createIndex({
-        index: { fields: salesHistoryIndexFields },
-        ddoc: 'sales-history',
-        name: 'sales-history-index',
-      }).then(() => {
-        console.log('Sales history index created successfully');
-      }).catch((error) => {
-        console.error('Error creating sales history index:', error);
-      });
-    }
-
-    console.log('Sales history index already exists');
-  }).catch((error) => {
-    console.error('Error checking sales history indexes:', error);
-  });
-
-  localDB.getIndexes().then((result) => {
-    const transactionHistoryIndexExists = result.indexes.some(index => index.name === 'transaction-history-index');
-
-    if (!transactionHistoryIndexExists) {
-      return localDB.createIndex({
-        index: { fields: transactionHistoryIndexFields },
-        ddoc: 'transaction-history',
-        name: 'transaction-history-index',
-      }).then(() => {
-        console.log('Transaction history index created successfully');
-      }).catch((error) => {
-        console.error('Error creating transaction history index:', error);
-      });
-    }
-
-    console.log('Transaction history index already exists');
-  }).catch((error) => {
-    console.error('Error checking transaction history indexes:', error);
-  });
-
-  localDB.getIndexes().then((result) => Promise.all(customerActivityIndexes.map(([ddoc, name, fields]) => {
-    if (result.indexes.some((index) => index.name === name)) {
-      return null;
-    }
-
-    return localDB.createIndex({
-      index: { fields },
-      ddoc,
-      name,
+    const missing = desiredIndexes.filter((spec) => {
+      if (existingByName.has(spec.name)) return false;
+      // If an unnamed legacy index already matches the exact fields and isn't explicitly referenced by name, reuse it
+      if (spec.ddoc === 'store-products' && existingFieldSignatures.has(spec.fields.join('|'))) return false;
+      return true;
     });
-  }))).then(() => {
-    console.log('Customer activity indexes ready');
+
+    if (missing.length > 0) {
+      await Promise.all(missing.map((spec) =>
+        localDB.createIndex({
+          index: { fields: spec.fields },
+          ddoc: spec.ddoc,
+          name: spec.name,
+        }).catch((error) => {
+          console.error(`Error creating index ${spec.name}:`, error);
+        })
+      ));
+    }
+
+    // Remove exact-duplicate legacy design docs so PouchDB stops maintaining duplicate LevelDB views
+    const duplicatesToRemove = existing.filter((idx) => obsoleteDdocs.has(idx.ddoc));
+    for (const dup of duplicatesToRemove) {
+      await localDB.deleteIndex(dup).catch(() => null);
+    }
+
+    console.log(`Indexes ready (${missing.length} created, ${duplicatesToRemove.length} duplicate(s) cleaned)`);
   }).catch((error) => {
-    console.error('Error setting up customer activity indexes:', error);
+    console.error('Error setting up indexes:', error);
   });
 }
 

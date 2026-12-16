@@ -1,4 +1,4 @@
-const { runRegisterWrite, hasRegisterWriteRunner } = require('./registerWriteGuard');
+const { runRegisterWrite, hasRegisterWriteRunner, getActiveRegisterSessionId } = require('./registerWriteGuard');
 const { v4: uuidv4 } = require('uuid');
 
 function toNumber(value) {
@@ -332,19 +332,59 @@ async function getStoreCashierAccounts(db, storeNo) {
   return (result.docs || []).filter(isCashierAccount);
 }
 
+const REGISTER_SESSIONS_INDEX = ['register-sessions', 'register-sessions-index'];
+const openSessionIndexPromises = new WeakMap();
+
+async function ensureOpenRegisterSessionIndex(db) {
+  if (typeof db?.createIndex !== 'function') return false;
+  if (!openSessionIndexPromises.has(db)) {
+    const promise = db.createIndex({
+      index: { fields: ['storeNo', 'type', 'state', 'status'] },
+      ddoc: REGISTER_SESSIONS_INDEX[0],
+      name: REGISTER_SESSIONS_INDEX[1],
+    }).then(() => true).catch(() => {
+      openSessionIndexPromises.delete(db);
+      return false;
+    });
+    openSessionIndexPromises.set(db, promise);
+  }
+  return openSessionIndexPromises.get(db);
+}
+
 async function getOpenRegisterSession(db, storeNo) {
   if (!storeNo) {
     return null;
   }
 
+  // O(1) point lookup when executing inside a central register lease that already knows sessionId
+  const activeSessionId = getActiveRegisterSessionId(db);
+  if (activeSessionId) {
+    try {
+      const session = await db.get(activeSessionId);
+      if (
+        session?.type === 'register-session'
+        && session.state === 'Active'
+        && session.status === 'open'
+        && session.openedAt
+        && String(session.storeNo) === String(storeNo)
+      ) {
+        return session;
+      }
+    } catch (error) {
+      // Fall through to indexed query if not found locally yet
+    }
+  }
+
+  const canUseIndex = await ensureOpenRegisterSessionIndex(db);
   const result = await db.find({
     selector: {
+      storeNo,
       type: 'register-session',
       state: 'Active',
-      storeNo,
       status: 'open',
     },
-    limit: 9999,
+    ...(canUseIndex ? { use_index: REGISTER_SESSIONS_INDEX } : {}),
+    limit: 10,
   });
 
   const openSessions = (result.docs || []).filter((session) => session.openedAt);
@@ -601,7 +641,13 @@ function applyStockDeltaToProduct(product, quantityDelta) {
   };
 }
 
-async function findPaymentAccount(db, { storeNo, paymentMethod, accountId }) {
+async function findPaymentAccount(db, { storeNo, paymentMethod, accountId }, accountCache = null) {
+  const cacheKey = `${storeNo || ''}:${accountId || ''}:${normalizePaymentMethod(paymentMethod)}`;
+  if (accountCache && accountCache.has(cacheKey)) {
+    return accountCache.get(cacheKey);
+  }
+
+  let resolved = null;
   if (accountId) {
     try {
       const explicitAccount = await db.get(accountId);
@@ -618,16 +664,22 @@ async function findPaymentAccount(db, { storeNo, paymentMethod, accountId }) {
         isRegisterTender &&
         (!storeNo || explicitAccount.storeNo === storeNo)
       ) {
-        return explicitAccount;
+        resolved = explicitAccount;
       }
     } catch (error) {
+      if (accountCache) accountCache.set(cacheKey, null);
       return null;
+    }
+    if (resolved) {
+      if (accountCache) accountCache.set(cacheKey, resolved);
+      return resolved;
     }
   }
 
   const normalizedMethod = normalizePaymentMethod(paymentMethod);
   const suffix = normalizedMethod === 'CASH' ? '001' : normalizedMethod === 'MPESA' ? '002' : null;
   if (!suffix || !storeNo) {
+    if (accountCache) accountCache.set(cacheKey, null);
     return null;
   }
 
@@ -641,10 +693,12 @@ async function findPaymentAccount(db, { storeNo, paymentMethod, accountId }) {
     limit: 1,
   });
 
-  return result.docs[0] || null;
+  resolved = result.docs[0] || null;
+  if (accountCache) accountCache.set(cacheKey, resolved);
+  return resolved;
 }
 
-async function validateSalePaymentAccounts(db, sale) {
+async function validateSalePaymentAccounts(db, sale, accountCache = null) {
   const errors = [];
 
   for (const payment of getSalePaymentBreakdown(sale)) {
@@ -659,7 +713,7 @@ async function validateSalePaymentAccounts(db, sale) {
       storeNo: sale.storeNo,
       paymentMethod,
       accountId: payment.accountId,
-    });
+    }, accountCache);
 
     if (!account?._id) {
       errors.push(`Cashier account is required for ${paymentMethod || 'this payment'}`);
@@ -806,7 +860,7 @@ function getSaleBalancePreview(sale = {}, account = null) {
   return { customerDeltas, accountDeltas };
 }
 
-async function getSaleBalanceRows(db, sale, options = {}) {
+async function getSaleBalanceRows(db, sale, options = {}, accountCache = null) {
   const customerId = getCurrentCustomerId(sale);
   const isReturn = sale.saleType === 'RETURN SALE';
   const customerDeltas = [];
@@ -838,7 +892,7 @@ async function getSaleBalanceRows(db, sale, options = {}) {
       storeNo: sale.storeNo,
       paymentMethod,
       accountId: payment.accountId || options.accountId,
-    });
+    }, accountCache);
 
     // A selected tender is not proof that money was received. Cash/M-Pesa only
     // become account movements after the sale is explicitly confirmed paid.
@@ -987,7 +1041,20 @@ async function previewSaleEffects(db, saleData, options = {}) {
     errors.push('A payment fee cannot exceed its payment amount');
   }
 
-  errors.push(...await validateSalePaymentAccounts(db, sale));
+  const accountCache = new Map();
+  const uniqueProductIds = dedupeIds(sale.items.map((item) => item.productId).filter(Boolean));
+  const [accountErrors, productEntries] = await Promise.all([
+    validateSalePaymentAccounts(db, sale, accountCache),
+    Promise.all(uniqueProductIds.map(async (productId) => {
+      try {
+        return [productId, await db.get(productId)];
+      } catch (error) {
+        return [productId, null];
+      }
+    })),
+  ]);
+  errors.push(...accountErrors);
+  const productsById = new Map(productEntries);
 
   for (const item of sale.items) {
     if (!item.productId) {
@@ -995,34 +1062,35 @@ async function previewSaleEffects(db, saleData, options = {}) {
       continue;
     }
 
-    try {
-      const product = await db.get(item.productId);
-      const baseUnits = Math.abs(toNumber(item.quantity) * (Math.abs(toNumber(item.conversionFactor)) || 1));
-      const condition = item.condition || 'sellable';
-      let quantityDelta = 0;
-
-      if (sale.saleType === 'NEW SALE') {
-        quantityDelta = -baseUnits;
-        if (toNumber(product.stock) + quantityDelta < 0) {
-          errors.push(`${product.name} has insufficient stock for this action`);
-        }
-      } else if (sale.saleType === 'RETURN SALE') {
-        quantityDelta = condition === 'sellable' ? baseUnits : 0;
-      }
-
-      stockDeltas.push({
-        productId: product._id,
-        productName: product.name,
-        saleLineId: item._id,
-        quantityDelta: Number(quantityDelta.toFixed(2)),
-        condition,
-      });
-    } catch (error) {
+    const product = productsById.get(item.productId);
+    if (!product) {
       errors.push(`Product ${item.productId} not found`);
+      continue;
     }
+
+    const baseUnits = Math.abs(toNumber(item.quantity) * (Math.abs(toNumber(item.conversionFactor)) || 1));
+    const condition = item.condition || 'sellable';
+    let quantityDelta = 0;
+
+    if (sale.saleType === 'NEW SALE') {
+      quantityDelta = -baseUnits;
+      if (toNumber(product.stock) + quantityDelta < 0) {
+        errors.push(`${product.name} has insufficient stock for this action`);
+      }
+    } else if (sale.saleType === 'RETURN SALE') {
+      quantityDelta = condition === 'sellable' ? baseUnits : 0;
+    }
+
+    stockDeltas.push({
+      productId: product._id,
+      productName: product.name,
+      saleLineId: item._id,
+      quantityDelta: Number(quantityDelta.toFixed(2)),
+      condition,
+    });
   }
 
-  const { customerDeltas, accountDeltas } = await getSaleBalanceRows(db, sale, options);
+  const { customerDeltas, accountDeltas } = await getSaleBalanceRows(db, sale, options, accountCache);
 
   return {
     sale,
@@ -1165,9 +1233,19 @@ async function applySaleStockEffects(db, sale, options = {}) {
       });
     }
 
-    for (const movementInput of movementInputs) {
-      const movement = await recordStockMovement(db, movementInput);
-      stockMovements.push(movement);
+    const movementResults = await Promise.allSettled(
+      movementInputs.map((movementInput) => recordStockMovement(db, movementInput))
+    );
+    let firstMovementError = null;
+    for (const outcome of movementResults) {
+      if (outcome.status === 'fulfilled') {
+        stockMovements.push(outcome.value);
+      } else if (!firstMovementError) {
+        firstMovementError = outcome.reason;
+      }
+    }
+    if (firstMovementError) {
+      throw firstMovementError;
     }
   } catch (error) {
     await rollbackSaleStockEffects(db, productSnapshots, stockMovements);
@@ -1181,8 +1259,8 @@ async function applySaleStockEffects(db, sale, options = {}) {
   };
 }
 
-async function applySaleBalanceEffects(db, sale, options = {}) {
-  const { customerDeltas, accountDeltas } = await getSaleBalanceRows(db, sale, options);
+async function applySaleBalanceEffects(db, sale, options = {}, precomputedRows = null) {
+  const { customerDeltas, accountDeltas } = precomputedRows || await getSaleBalanceRows(db, sale, options);
   const ledgerEntries = [];
 
   for (const row of [...customerDeltas, ...accountDeltas]) {
@@ -1235,7 +1313,7 @@ async function postSale(db, saleData, options = {}) {
     await db.put(sale);
     salePersisted = true;
     stockEffects = await applySaleStockEffects(db, sale, options);
-    ({ ledgerEntries } = await applySaleBalanceEffects(db, sale, options));
+    ({ ledgerEntries } = await applySaleBalanceEffects(db, sale, options, preview));
     sendRestockNotifications(stockEffects.restockProducts, options.mainWindow);
   } catch (error) {
     if (stockEffects) {
@@ -1354,7 +1432,7 @@ module.exports = {
   getTransactionImpactRows,
   normalizePaymentMethod,
   normalizeRole,
-  postSale: (db, saleData, options) => runRegisterWrite(db, saleData.storeNo, () => postSale(db, saleData, options)),
+  postSale,
   postTransaction: async (db, data, options = {}) => {
     if (hasRegisterWriteRunner(db) && await transactionRequiresRegisterSession(db, buildTransactionDocument(data), options)) {
       return runRegisterWrite(db, data.storeNo, () => postTransaction(db, data, options));

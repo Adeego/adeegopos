@@ -65,42 +65,46 @@ const SALES_HISTORY_INDEX = 'sales-history-index';
 const SALES_HISTORY_DDOC = 'sales-history';
 const UNPAID_SALES_INDEX = 'unpaid-sales-index';
 const UNPAID_SALES_DDOC = 'unpaid-sales';
-const SHIFT_SALES_INDEX = 'shift-sales-index';
-const SHIFT_SALES_DDOC = 'shift-sales';
+const SHIFT_SALES_INDEX = 'register-sales-index';
+const SHIFT_SALES_DDOC = 'register-sales';
 const salesIndexPromises = new WeakMap();
 
-async function ensureSalesHistoryIndex(db) {
-  if (!salesIndexPromises.has(db)) {
-    const promise = Promise.all([
-      db.createIndex({
-        index: {
-          fields: ['storeNo', 'type', 'state', 'createdAt'],
-        },
-        ddoc: SALES_HISTORY_DDOC,
-        name: SALES_HISTORY_INDEX,
-      }),
-      db.createIndex({
-        index: {
-          fields: ['storeNo', 'type', 'state', 'paid', 'createdAt'],
-        },
-        ddoc: UNPAID_SALES_DDOC,
-        name: UNPAID_SALES_INDEX,
-      }),
-      db.createIndex({
-        index: {
-          fields: ['storeNo', 'type', 'state', 'registerSessionId'],
-        },
-        ddoc: SHIFT_SALES_DDOC,
-        name: SHIFT_SALES_INDEX,
-      }),
-    ]).catch((error) => {
-      salesIndexPromises.delete(db);
+function ensureSingleSalesIndex(db, cacheKey, def) {
+  let dbMap = salesIndexPromises.get(db);
+  if (!dbMap) {
+    dbMap = new Map();
+    salesIndexPromises.set(db, dbMap);
+  }
+  if (!dbMap.has(cacheKey)) {
+    const promise = db.createIndex(def).catch((error) => {
+      dbMap.delete(cacheKey);
       throw error;
     });
-    salesIndexPromises.set(db, promise);
+    dbMap.set(cacheKey, promise);
   }
+  return dbMap.get(cacheKey);
+}
 
-  await salesIndexPromises.get(db);
+async function ensureSalesHistoryIndex(db, which = 'history') {
+  if (which === 'unpaid') {
+    return ensureSingleSalesIndex(db, 'unpaid', {
+      index: { fields: ['storeNo', 'type', 'state', 'paid', 'createdAt'] },
+      ddoc: UNPAID_SALES_DDOC,
+      name: UNPAID_SALES_INDEX,
+    });
+  }
+  if (which === 'shift') {
+    return ensureSingleSalesIndex(db, 'shift', {
+      index: { fields: ['storeNo', 'type', 'state', 'registerSessionId'] },
+      ddoc: SHIFT_SALES_DDOC,
+      name: SHIFT_SALES_INDEX,
+    });
+  }
+  return ensureSingleSalesIndex(db, 'history', {
+    index: { fields: ['storeNo', 'type', 'state', 'createdAt'] },
+    ddoc: SALES_HISTORY_DDOC,
+    name: SALES_HISTORY_INDEX,
+  });
 }
 
 async function findSales(db, options = {}) {
@@ -125,7 +129,7 @@ async function findSales(db, options = {}) {
   const useUnpaidIndex = paid === false;
 
   if (canUseHistoryIndex) {
-    await ensureSalesHistoryIndex(db);
+    await ensureSalesHistoryIndex(db, useUnpaidIndex ? 'unpaid' : 'history');
     selector.createdAt = {
       $gte: fromDate ? fromDate.toISOString() : '',
       ...(toDate ? { $lte: toDate.toISOString() } : {}),
@@ -257,7 +261,12 @@ async function getSalesByPaymentMethod(db, storeNo, date1, date2) {
   try {
     const fromDate = toDateValue(date1);
     const toDate = toDateValue(date2);
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       shouldIncludeSaleInMetrics(sale) && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -288,7 +297,12 @@ async function getTotalSales(db, storeNo, startDate, endDate) {
   try {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       shouldIncludeSaleInMetrics(sale) && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -304,7 +318,12 @@ async function getAverageTransactionValue(db, storeNo, startDate, endDate) {
   try {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       shouldIncludeSaleInMetrics(sale) && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -325,7 +344,12 @@ async function getSalesByCategory(db, storeNo, startDate, endDate) {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
     const [sales, productsResult] = await Promise.all([
-      getAllStoreSales(db, storeNo),
+      findSales(db, {
+        storeNo,
+        state: 'Active',
+        startDate: fromDate,
+        endDate: toDate,
+      }),
       db.find({
         selector: {
           type: 'product',
@@ -361,7 +385,12 @@ async function getTopSellingItems(db, storeNo, startDate, endDate, limit = 50) {
   try {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       shouldIncludeSaleInMetrics(sale) && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -423,7 +452,12 @@ async function getTotalSalesRevenueAndProfit(db, storeNo, startDate, endDate) {
   try {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       shouldIncludeSaleInMetrics(sale) && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -451,7 +485,12 @@ async function getTopCustomers(db, storeNo, startDate, endDate, limit = 10) {
     const fromDate = toDateValue(startDate);
     const toDate = toDateValue(endDate);
     const [sales, customersResult] = await Promise.all([
-      getAllStoreSales(db, storeNo),
+      findSales(db, {
+        storeNo,
+        state: 'Active',
+        startDate: fromDate,
+        endDate: toDate,
+      }),
       db.find({
         selector: {
           type: 'customer',
@@ -550,7 +589,12 @@ async function getCashierSales(db, storeNo, staffId) {
   try {
     const fromDate = startOfDay();
     const toDate = endOfDay();
-    const sales = (await getAllStoreSales(db, storeNo)).filter((sale) =>
+    const sales = (await findSales(db, {
+      storeNo,
+      state: 'Active',
+      startDate: fromDate,
+      endDate: toDate,
+    })).filter((sale) =>
       sale.servedBy === staffId && inDateRange(sale.createdAt, fromDate, toDate)
     );
 
@@ -586,7 +630,7 @@ async function getShiftSales(db, storeNo, registerSessionId) {
       return { success: false, error: 'storeNo and registerSessionId are required' };
     }
 
-    await ensureSalesHistoryIndex(db);
+    await ensureSalesHistoryIndex(db, 'shift');
     const result = await findAll(db, {
       selector: {
         type: 'sale',
