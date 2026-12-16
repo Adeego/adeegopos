@@ -109,15 +109,25 @@ function SaleDetailsDialog({
 
   const checkPaymentStatus = async (checkoutId) => {
     try {
-      const response = await fetch(`${MPESA_API_URL}/mpesa/transaction/${checkoutId}`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-
-      const data = await response.json();
-      console.log('M-Pesa Status Check:', data);
+      let ok = false;
+      let data = {};
+      if (typeof window !== 'undefined' && window.electronAPI?.mpesaCheckStatus) {
+        const result = await window.electronAPI.mpesaCheckStatus(checkoutId);
+        ok = Boolean(result?.ok);
+        data = result?.data || {};
+      } else {
+        const response = await fetch(`${MPESA_API_URL}/mpesa/transaction/${encodeURIComponent(checkoutId)}`, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+        });
+        ok = response.ok;
+        data = await response.json();
+      }
+      if (!ok) {
+        return false;
+      }
 
       if (data.ResultCode === '0' || data.status === 'completed' || data.success) {
         // Payment successful
@@ -197,21 +207,30 @@ function SaleDetailsDialog({
     setMpesaStatus(null);
 
     try {
-      const response = await fetch(`${MPESA_API_URL}/mpesa/stk-push`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          phone_number: mpesaPhone.startsWith('254') ? mpesaPhone : `254${mpesaPhone.replace(/^0/, '')}`,
-          amount: Math.ceil(amount),
-        }),
-      });
+      const stkPayload = {
+        phone_number: mpesaPhone.startsWith('254') ? mpesaPhone : `254${mpesaPhone.replace(/^0/, '')}`,
+        amount: Math.ceil(amount),
+      };
+      let ok = false;
+      let data = {};
 
-      const data = await response.json();
-      console.log('M-Pesa STK Response:', { status: response.status, data });
+      if (typeof window !== 'undefined' && window.electronAPI?.mpesaStkPush) {
+        const result = await window.electronAPI.mpesaStkPush(stkPayload);
+        ok = Boolean(result?.ok);
+        data = result?.data || { error: result?.error };
+      } else {
+        const response = await fetch(`${MPESA_API_URL}/mpesa/stk-push`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(stkPayload),
+        });
+        ok = response.ok;
+        data = await response.json();
+      }
 
-      if (response.ok && (data.ResponseCode === '0' || data.success || data.CheckoutRequestID)) {
+      if (ok && (data.ResponseCode === '0' || data.success || data.CheckoutRequestID)) {
         const checkoutId = data.CheckoutRequestID || data.checkout_request_id;
         setCheckoutRequestId(checkoutId);
         setMpesaStatus({ type: 'pending', message: 'STK Push sent! Waiting for payment...' });

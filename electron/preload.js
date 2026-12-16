@@ -9,15 +9,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
             ipcRenderer.removeListener('online-status-changed', subscription);
         };
     },
-    on: (channel, callback) => {
-        ipcRenderer.on(channel, callback);
+    setStoreNo: (storeNo) => {
+        if (storeNo !== undefined && storeNo !== null && String(storeNo).trim()) {
+            ipcRenderer.send('send-storeNo', String(storeNo).trim());
+        }
     },
-    send: (channel, args) => {
-        ipcRenderer.send(channel, args);
+    onPrinterStatus: (callback) => {
+        const subscription = (_event, status) => callback(status);
+        ipcRenderer.on('printer-status', subscription);
+        return () => {
+            ipcRenderer.removeListener('printer-status', subscription);
+        };
     },
 
+    signInWholesaler: (name, passcode) => ipcRenderer.invoke('sign-in-wholesaler', name, passcode),
     setAuthenticatedStaff: (staffId, storeNo) => ipcRenderer.invoke('set-authenticated-staff', staffId, storeNo),
     signInStaff: (phoneNumber, passcode, storeNo) => ipcRenderer.invoke('sign-in-staff', phoneNumber, passcode, storeNo),
+    mpesaStkPush: (payload) => ipcRenderer.invoke('mpesa-stk-push', payload),
+    mpesaCheckStatus: (checkoutId) => ipcRenderer.invoke('mpesa-check-status', checkoutId),
     searchCustomers: (name, storeNo) => ipcRenderer.invoke('search-customers', name, storeNo),
     searchVariants: (searchTerm, storeNo) => ipcRenderer.invoke('search-variants', searchTerm, storeNo),
     searchProducts: (searchTerm, storeNo) => ipcRenderer.invoke('search-products', searchTerm, storeNo),

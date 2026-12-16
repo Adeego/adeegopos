@@ -7,9 +7,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/router";
 import { Badge } from "@/components/ui/badge";
 import { Toaster } from "@/components/ui/toaster";
-import { Wifi, WifiOff, ArrowLeft, Bell, Menu, Bot } from "lucide-react";
-import { v4 as uuidv4 } from 'uuid';
-import { Button } from "@/components/ui/button"
+import { Wifi, WifiOff, ArrowLeft, Menu, Bot } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import ProfileDialog from "@/components/staff/profileDialog";
 import { MessageDialog } from "@/components/wholesalerComps/messages";
 import { ReminderDialog } from "@/components/reminders/ReminderDialog";
@@ -28,19 +27,7 @@ export default function App({ Component, pageProps }) {
   const [isStaffLoaded, setIsStaffLoaded] = useState(false);
   const [isWsinfoLoaded, setIsWsinfoLoaded] = useState(false);
   const [isOnline, setIsOnline] = useState(false);
-  const [newCustomer, setNewCustomer] = useState({
-    _id: '',
-    name: 'GUEST CLIENT',
-    phoneNumber: '',
-    address: 'N/A',
-    balance: '',
-    credit: false,
-    status: 'NEUTRAL',
-    storeNo: '',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
-  });
-  const [isSubscriptionValid, setIsSubscriptionValid] = useState(true);
+  const [isSubscriptionValid] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const normalizedStaff = useMemo(() => normalizeStaff(staff), [staff]);
@@ -65,34 +52,29 @@ export default function App({ Component, pageProps }) {
     }
   }, [staff, isStaffLoaded, updateAuthenticatedStaff, clearAuthenticatedStaff, wsinfo.storeNo]);
 
-  // useEffect(() => {
-  //   createDefaultCustomer();
-  // }, [wsinfo, isWsinfoLoaded])
-
   useEffect(() => {
     const storeNo = wsinfo.storeNo;
-    if (storeNo) {
-      // Send `storeNo` to Electron's main process
-      window.electronAPI.send("send-storeNo", storeNo);
+    if (storeNo && typeof window !== "undefined" && window.electronAPI?.setStoreNo) {
+      window.electronAPI.setStoreNo(storeNo);
     }
   }, [wsinfo.storeNo]);
 
   useEffect(() => {
     let removeListener;
-  
+
     if (typeof window !== "undefined" && window.electronAPI) {
       removeListener = window.electronAPI.onOnlineStatusChanged((status) => {
         setIsOnline(status);
       });
     }
-  
+
     return () => {
       if (removeListener) {
         removeListener();
       }
     };
   }, []);
-    
+
   useEffect(() => {
     if (staff._id !== undefined) {
       setIsStaffLoaded(true);
@@ -102,17 +84,14 @@ export default function App({ Component, pageProps }) {
   useEffect(() => {
     if (wsinfo._id !== undefined) {
       setIsWsinfoLoaded(true);
-      console.log(wsinfo);
     }
   }, [wsinfo]);
 
   useEffect(() => {
+    let cancelled = false;
     const checkAuth = async () => {
       const publicPaths = ['/auth/login', '/auth/wsSignin', '/auth/register'];
       const isPublicPath = publicPaths.includes(router.pathname);
-
-      // Ensure splash screen is shown for at least 2 seconds
-      await new Promise(resolve => setTimeout(resolve, 3000));
 
       // First, check workspace signin
       if (wsinfo._id === null && router.pathname !== "/auth/wsSignin") {
@@ -120,101 +99,53 @@ export default function App({ Component, pageProps }) {
         return;
       }
 
-    // If workspace is signed in, handle staff authentication and subscription
+      // If workspace is signed in, handle staff authentication and access checks
       if (wsinfo._id !== null) {
-        // If not on a public path and no staff is logged in, redirect to login
         if (staff._id === null && !isPublicPath) {
           await router.replace("/auth/login");
           return;
         }
 
-        // If staff is logged in and trying to access public paths, redirect to home
         if (staff._id !== null && isPublicPath) {
           await router.replace(getDefaultRoute(normalizedStaff));
           return;
-      }
+        }
 
         if (staff._id !== null && !isPublicPath && !canAccessRoute(normalizedStaff, router.pathname)) {
-          setAccessDeniedPath(router.pathname);
-          setIsLoading(false);
+          if (!cancelled) {
+            setAccessDeniedPath(router.pathname);
+            setIsLoading(false);
+          }
           return;
         }
-    }
+      }
 
-      setAccessDeniedPath('');
-      setIsLoading(false);
+      if (!cancelled) {
+        setAccessDeniedPath('');
+        setIsLoading(false);
+      }
     };
 
     if (isStaffLoaded && isWsinfoLoaded) {
       checkAuth();
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [staff, normalizedStaff, wsinfo, router, isStaffLoaded, isWsinfoLoaded]);
 
-  const findDefaultCustomer = async (phoneNumber) => {
-    try {
-      const result = await window.electronAPI.searchCustomers(phoneNumber, wsinfo.storeNo);
-      if (result.success && result.customers.length > 0) {
-        console.log(result.customers);
-        return result.customers[0];
-      }
-      return null;
-    } catch (error) {
-      console.error('Error searching for customer:', error);
-      return null;
-    }
-  };
-
-  // const createDefaultCustomer = async () => {
-  //   const storeNo = wsinfo.storeNo;
-    
-  //   // First, check if a default customer already exists
-  //   const existingCustomer = await findDefaultCustomer(storeNo);
-    
-  //   // If customer exists, do nothing
-  //   if (existingCustomer) {
-  //     console.log('Default customer already exists');
-  //     return existingCustomer;
-  //   }
-
-  //   // If no existing customer, create a new one
-  //   const newCustomerData = {
-  //     ...newCustomer,
-  //     _id: `${storeNo}:${uuidv4()}`,
-  //     phoneNumber: `${storeNo}`,
-  //     balance: 0,
-  //     storeNo: `${storeNo}`
-  //   };
-
-  //   console.log(newCustomerData);
-
-  //   try {
-  //     const result = await window.electronAPI.realmOperation('createCustomer', newCustomerData);
-  //     if (result.success) {
-  //       setNewCustomer({ name: '', phoneNumber: '', address: '' });
-  //       return result.customer;
-  //     } else {
-  //       console.error('Failed to create customer:', result.error);
-  //       return null;
-  //     }
-  //   } catch (error) {
-  //     console.error('Error creating customer:', error);
-  //     return null;
-  //   }
-  // }
-
-  const SplashScreen = () => {
-  return (
+  const SplashScreen = () => (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-white">
-      <Image 
-        src={posLogo} 
-        alt="POS Logo" 
-        width={200} 
-        height={200} 
+      <Image
+        src={posLogo}
+        alt="POS Logo"
+        width={200}
+        height={200}
         className="animate-pulse rounded-3xl"
       />
     </div>
   );
-};
 
   const AccessDenied = () => (
     <div className="min-h-[calc(100vh-90px)] flex items-center justify-center">
@@ -230,20 +161,23 @@ export default function App({ Component, pageProps }) {
     </div>
   );
 
-if (!isStaffLoaded || !isWsinfoLoaded || isLoading) {
-  return <SplashScreen />; 
-}
+  if (!isStaffLoaded || !isWsinfoLoaded || isLoading) {
+    return <SplashScreen />;
+  }
 
   return (
     <div className="flex">
       {wsinfo._id && staff._id && isSubscriptionValid && <Sidebar />}
       <div className="min-w-0 p-4 flex-1 bg-muted/50">
-        {
-          wsinfo._id && staff._id && 
+        {wsinfo._id && staff._id && (
           <header className="flex items-center justify-between px-4 h-[50px] bg-white/80 backdrop-blur-sm z-40 mb-2 rounded-md border ">
             <div className="flex items-center">
               <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-                <SheetTrigger asChild><Button variant="ghost" size="icon" className="mr-2 md:hidden" aria-label="Open navigation"><Menu className="h-4 w-4" /></Button></SheetTrigger>
+                <SheetTrigger asChild>
+                  <Button variant="ghost" size="icon" className="mr-2 md:hidden" aria-label="Open navigation">
+                    <Menu className="h-4 w-4" />
+                  </Button>
+                </SheetTrigger>
                 <SheetContent side="left" className="overflow-y-auto p-0">
                   <SheetTitle className="px-4 pt-6">Adeego POS</SheetTitle>
                   <SheetDescription className="sr-only">Navigate to your available modules.</SheetDescription>
@@ -261,8 +195,8 @@ if (!isStaffLoaded || !isWsinfoLoaded || isLoading) {
               {can(normalizedStaff, 'message:read') && <MessageDialog />}
             </div>
           </header>
-        }
-        
+        )}
+
         {accessDeniedPath ? <AccessDenied /> : <Component {...pageProps} />}
       </div>
       <div className="fixed bottom-4 right-4 z-50">
@@ -295,7 +229,6 @@ if (!isStaffLoaded || !isWsinfoLoaded || isLoading) {
           )}
         </>
       )}
-
     </div>
   );
 }

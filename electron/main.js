@@ -1,6 +1,7 @@
 const { app, BrowserWindow, protocol, ipcMain, net, dialog } = require("electron");
 const path = require("path");
 const fs = require('fs');
+const os = require('os');
 const dotenv = require('dotenv');
 
 // Development may use a local .env. Packaged builds only load an allowlisted,
@@ -10,7 +11,15 @@ if (!app.isPackaged) {
 } else {
   try {
     const runtimeConfig = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'out', 'runtime-config.json'), 'utf8'));
-    for (const key of ['ADEEGO_COUCHDB_URL', 'OPENAI_MODEL', 'OPENAI_OAUTH_PORT', 'OPENAI_OAUTH_ORIGINATOR']) {
+    for (const key of [
+      'ADEEGO_COUCHDB_URL',
+      'ADEEGO_API_URL',
+      'ADEEGO_PRINTER_IP',
+      'ADEEGO_PRINTER_SUBNET',
+      'OPENAI_MODEL',
+      'OPENAI_OAUTH_PORT',
+      'OPENAI_OAUTH_ORIGINATOR',
+    ]) {
       if (runtimeConfig[key] && !process.env[key]) process.env[key] = String(runtimeConfig[key]);
     }
   } catch (error) {
@@ -20,7 +29,7 @@ if (!app.isPackaged) {
 const { openPouchDB } = require("./pouchSync");
 const setupIpcHandlers = require("./ipcHandlers");
 const { autoUpdater } = require("electron-updater");
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const escpos = require('escpos');
 escpos.Network = require('escpos-network');
 const Evilscan = require('evilscan');
@@ -36,10 +45,46 @@ app.disableHardwareAcceleration();
 let device;
 const PRINTER_PORT = 9100;
 
+function detectLocalPrinterSubnet() {
+  const configuredSubnet = String(process.env.ADEEGO_PRINTER_SUBNET || '').trim();
+  if (configuredSubnet) return configuredSubnet;
+
+  const interfaces = os.networkInterfaces();
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries || []) {
+      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+        const octets = entry.address.split('.');
+        if (octets.length === 4) {
+          return `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
+        }
+      }
+    }
+  }
+  return '192.168.8.0/24';
+}
+
+function connectPrinterAtIp(ip, port = PRINTER_PORT) {
+  device = new escpos.Network(ip, port);
+  const printerOptions = { encoding: "GB18030" };
+  printer = new escpos.Printer(device, printerOptions);
+  global.printer = { printer, device };
+  console.log(`Printer connected at ${ip}:${port}`);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('printer-status', { connected: true, ip, port });
+  }
+}
+
 async function findAndConnectPrinter() {
+  const configuredIp = String(process.env.ADEEGO_PRINTER_IP || '').trim();
+  if (configuredIp) {
+    connectPrinterAtIp(configuredIp, PRINTER_PORT);
+    return;
+  }
+
   return new Promise((resolve, reject) => {
+    const targetSubnet = detectLocalPrinterSubnet();
     const options = {
-      target: '192.168.8.0/24', // Assuming a common subnet, adjust if necessary
+      target: targetSubnet,
       port: String(PRINTER_PORT),
       status: 'O', // Look for open ports
     };
@@ -51,11 +96,7 @@ async function findAndConnectPrinter() {
       if (data.status === 'open' && !found) {
         found = true; // Prevent multiple connections from the same scan
         console.log(`Found printer at ${data.ip}:${data.port}`);
-        device = new escpos.Network(data.ip, data.port);
-        const printerOptions = { encoding: "GB18030" };
-        printer = new escpos.Printer(device, printerOptions);
-        global.printer = { printer, device };
-        console.log('Printer connected successfully');
+        connectPrinterAtIp(data.ip, data.port);
         scanner.abort(); // Stop scanning once found
         resolve();
       }
@@ -67,11 +108,11 @@ async function findAndConnectPrinter() {
 
     scanner.on('done', () => {
       if (!found) {
-        reject(new Error('No open printer port found on the network.'));
+        reject(new Error(`No open printer port found on ${targetSubnet}.`));
       }
     });
 
-    console.log('Scanning for network printer...');
+    console.log(`Scanning for network printer on ${targetSubnet}...`);
     scanner.run();
   });
 }
@@ -115,6 +156,9 @@ const createWindow = () => {
     frame: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
     },
   });
 
@@ -204,9 +248,9 @@ function ensureAutoUpdaterPermissions() {
     }
     fs.accessSync(appUpdateDir, fs.constants.W_OK);
     
-    // Grant full control to Users group
+    // Grant full control to Users group on Windows without shell interpolation
     if (process.platform === 'win32') {
-      execSync(`icacls "${appUpdateDir}" /grant Users:F /T`);
+      execFileSync('icacls', [appUpdateDir, '/grant', 'Users:F', '/T']);
     }
   } catch (err) {
     autoUpdater.logger.error('Error ensuring auto-updater permissions:', err);
@@ -256,8 +300,10 @@ app.on("ready", async () => {
 
     setupIpcHandlers(ipcMain, pouch, mainWindow);
 
-    // Connect to printer with retry logic
-    await connectPrinterWithRetry();
+    // Connect to printer in the background so Windows startup is never blocked
+    connectPrinterWithRetry().catch((err) => {
+      console.error('Background printer discovery failed:', err?.message || err);
+    });
 
     checkOnlineStatus();
     setInterval(checkOnlineStatus, 60000);

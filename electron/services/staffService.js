@@ -13,6 +13,15 @@ const {
   inferPresetFromLegacyRoles,
   mapLegacyRolesToAccess,
 } = require('../../lib/modules');
+const {
+  hashPasscode,
+  verifyPasscode,
+  stripSensitiveStaffFields,
+} = require('../../lib/passcode');
+
+function toPublicStaff(staff) {
+  return stripSensitiveStaffFields(normalizeStaff(staff));
+}
 
 function buildStaffRoles(staffData) {
   const roles = normalizeRoles(staffData.roles);
@@ -158,7 +167,9 @@ async function createStaff(db, staffData, actor = null) {
       lastName: staffData.lastName,
       phone: staffData.phoneNumber || staffData.phone,
       balance: staffData.balance,
-      passcode: staffData.passcode,
+      passcode: staffData.passcode !== undefined && staffData.passcode !== null && String(staffData.passcode) !== ''
+        ? hashPasscode(staffData.passcode)
+        : undefined,
       salary: staffData.salary,
       ...roleFields,
       ...accessFields,
@@ -169,7 +180,7 @@ async function createStaff(db, staffData, actor = null) {
       state: 'Active',
     };
     const response = await db.put(staff);
-    const saved = normalizeStaff({ ...staff, _id: response.id, _rev: response.rev });
+    const saved = toPublicStaff({ ...staff, _id: response.id, _rev: response.rev });
     await writeAccessAudit(db, { action: 'staff_created', actor, target: saved, after: saved });
     return { success: true, staff: saved };
   } catch (error) {
@@ -182,7 +193,7 @@ async function getAllStaff(db, storeNo) {
   if (!migration.success) return migration;
   try {
     const result = await db.find({ selector: { type: 'staff', state: 'Active', storeNo }, limit: 10000 });
-    return { success: true, staff: result.docs.map(normalizeStaff), migration };
+    return { success: true, staff: result.docs.map(toPublicStaff), migration };
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -192,7 +203,7 @@ async function getStaffById(db, staffId, storeNo = null) {
   try {
     const staff = await db.get(staffId);
     if (storeNo && String(staff.storeNo) !== String(storeNo)) throw new Error('Cannot access staff from another store');
-    return { success: true, staff: normalizeStaff(staff) };
+    return { success: true, staff: toPublicStaff(staff) };
   } catch (error) {
     return { success: false, error: error.message };
   }
@@ -208,9 +219,14 @@ async function updateStaff(db, staffData, actor = null, options = {}) {
 
     const roleFields = options.profileOnly ? withRoleFields(current) : withRoleFields(staffData);
     const accessFields = options.profileOnly ? buildAccessFields(current, current, actor) : buildAccessFields(staffData, current, actor);
+    const incomingPasscode = staffData.passcode;
+    const nextPasscode = incomingPasscode !== undefined && incomingPasscode !== null && String(incomingPasscode) !== ''
+      ? hashPasscode(incomingPasscode)
+      : current.passcode;
     const staff = {
       ...current,
       ...staffData,
+      passcode: nextPasscode,
       _id: current._id,
       _rev: current._rev,
       type: 'staff',
@@ -227,7 +243,7 @@ async function updateStaff(db, staffData, actor = null, options = {}) {
       staff.isOwner = current.isOwner;
     }
     const response = await db.put(staff);
-    const saved = normalizeStaff({ ...staff, _rev: response.rev });
+    const saved = toPublicStaff({ ...staff, _rev: response.rev });
     await writeAccessAudit(db, { action: options.profileOnly ? 'staff_profile_updated' : 'staff_access_updated', actor, target: saved, before: current, after: saved });
     return { success: true, staff: saved };
   } catch (error) {
@@ -258,14 +274,14 @@ async function getActiveStaffById(db, staffId, storeNo) {
     if (staff.type !== 'staff' || staff.state !== 'Active' || String(staff.storeNo) !== String(storeNo)) {
       return { success: false, error: 'Staff session is no longer valid' };
     }
-    return { success: true, staff: normalizeStaff(staff) };
+    return { success: true, staff: toPublicStaff(staff) };
   } catch (error) {
     return { success: false, error: 'Staff session is no longer valid' };
   }
 }
 
 async function recoverMatchingHistoricalPasscode(db, staff, requestedPasscode) {
-  if (!staff?._id || staff.passcode !== undefined && staff.passcode !== null) return null;
+  if (!staff?._id || (staff.passcode !== undefined && staff.passcode !== null)) return null;
   try {
     const metadata = await db.get(staff._id, { revs_info: true, conflicts: true });
     const revisions = [
@@ -275,8 +291,8 @@ async function recoverMatchingHistoricalPasscode(db, staff, requestedPasscode) {
     for (const revision of [...new Set(revisions)]) {
       const historical = await db.get(staff._id, { rev: revision }).catch(() => null);
       if (historical?.passcode !== undefined && historical?.passcode !== null
-        && String(historical.passcode) === requestedPasscode) {
-        return historical.passcode;
+        && verifyPasscode(requestedPasscode, historical.passcode).valid) {
+        return hashPasscode(requestedPasscode);
       }
     }
   } catch (error) {
@@ -306,9 +322,18 @@ async function signInStaff(db, phoneNumber, passcode, storeNo) {
       return String(staff.storeNo ?? '').trim() === requestedStoreNo
         && storedPhone === requestedPhone;
     });
-    let matched = candidates.find((staff) => staff.passcode !== undefined
-      && staff.passcode !== null
-      && String(staff.passcode) === requestedPasscode);
+    let matched = null;
+    let needsHashUpgrade = false;
+    for (const candidate of candidates) {
+      if (candidate.passcode !== undefined && candidate.passcode !== null) {
+        const check = verifyPasscode(requestedPasscode, candidate.passcode);
+        if (check.valid) {
+          matched = candidate;
+          needsHashUpgrade = check.needsUpgrade;
+          break;
+        }
+      }
+    }
     let recoveredPasscode = null;
     if (!matched) {
       for (const candidate of candidates) {
@@ -321,15 +346,17 @@ async function signInStaff(db, phoneNumber, passcode, storeNo) {
     }
     if (!matched) return { success: false, error: 'Invalid credentials' };
 
-    if (recoveredPasscode !== null) {
+    if (recoveredPasscode !== null || needsHashUpgrade) {
       const current = await db.get(matched._id);
+      const nextHash = recoveredPasscode !== null ? recoveredPasscode : hashPasscode(requestedPasscode);
+      const now = new Date().toISOString();
       const response = await db.put({
         ...current,
-        passcode: recoveredPasscode,
-        credentialRecoveredAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        passcode: nextHash,
+        ...(recoveredPasscode !== null ? { credentialRecoveredAt: now } : {}),
+        updatedAt: now,
       });
-      matched = { ...current, passcode: recoveredPasscode, _rev: response.rev };
+      matched = { ...current, passcode: nextHash, _rev: response.rev };
     }
 
     const migration = await migrateStoreStaffAccess(db, matched.storeNo);
@@ -354,7 +381,7 @@ async function restoreMissingStaffPasscode(db, staffId, storeNo, passcode) {
       return { success: false, error: 'The current staff credential cannot be replaced during recovery.' };
     }
     const now = new Date().toISOString();
-    await db.put({ ...current, passcode: String(passcode), credentialRecoveredAt: now, updatedAt: now });
+    await db.put({ ...current, passcode: hashPasscode(passcode), credentialRecoveredAt: now, updatedAt: now });
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };

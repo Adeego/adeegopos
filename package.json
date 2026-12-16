@@ -35,7 +35,6 @@
       "electron/**/*",
       "lib/**/*",
       "out/**/*",
-      "lib/**/*",
       "package.json"
     ],
     "win": {

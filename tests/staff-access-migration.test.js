@@ -6,6 +6,7 @@ const PouchDB = require('pouchdb');
 PouchDB.plugin(require('pouchdb-find'));
 
 const staffService = require('../electron/services/staffService');
+const { isHashedPasscode, verifyPasscode } = require('../lib/passcode');
 
 function dbName() {
   return path.join(os.tmpdir(), `adeego-staff-access-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -123,7 +124,8 @@ test('local owner login securely recovers a passcode lost from the current revis
     assert.equal(result.success, true, result.error);
     assert.equal(result.staff.isOwner, true);
     const repaired = await db.get(created.id);
-    assert.equal(repaired.passcode, '4321');
+    assert.equal(isHashedPasscode(repaired.passcode), true);
+    assert.equal(verifyPasscode('4321', repaired.passcode).valid, true);
     assert.ok(repaired.credentialRecoveredAt);
   } finally {
     await db.destroy();
@@ -139,7 +141,9 @@ test('centrally verified recovery only restores a missing local credential', asy
     ]);
     const restored = await staffService.restoreMissingStaffPasscode(db, 'S1:missing', 'S1', 'new-secret');
     assert.equal(restored.success, true, restored.error);
-    assert.equal((await db.get('S1:missing')).passcode, 'new-secret');
+    const restoredDoc = await db.get('S1:missing');
+    assert.equal(isHashedPasscode(restoredDoc.passcode), true);
+    assert.equal(verifyPasscode('new-secret', restoredDoc.passcode).valid, true);
 
     const refused = await staffService.restoreMissingStaffPasscode(db, 'S1:existing', 'S1', 'replacement');
     assert.equal(refused.success, false);

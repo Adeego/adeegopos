@@ -9,6 +9,7 @@ PouchDB.plugin(require("pouchdb-find"));
 
 const registerControlService = require('./services/registerControlService');
 const { setRegisterWriteRunner } = require('./services/registerWriteGuard');
+const { verifyPasscode } = require('../lib/passcode');
 
 let localDB;
 let remoteDB;
@@ -170,7 +171,7 @@ async function verifyRetainedStaffCredential(storeNo, phoneNumber, passcode) {
     for (const revision of [...new Set(revisions)]) {
       const historical = await remote.get(staff._id, { rev: revision }).catch(() => null);
       if (historical?.passcode !== undefined && historical?.passcode !== null
-        && String(historical.passcode) === requestedPasscode) {
+        && verifyPasscode(requestedPasscode, historical.passcode).valid) {
         return { success: true, staffId: staff._id };
       }
     }

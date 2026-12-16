@@ -48,9 +48,38 @@ function checkNetworkConnection() {
   });
 }
 
+function getApiBaseUrl() {
+  return String(process.env.ADEEGO_API_URL || 'https://adeego.store').trim().replace(/\/+$/, '');
+}
+
+async function signInWholesalerOnline(name, passcode) {
+  try {
+    const response = await net.fetch(`${getApiBaseUrl()}/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: String(name || '').trim(),
+        passcode: String(passcode || ''),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.wholesaler) {
+      const detail = String(data.detail || data.message || 'Invalid credentials');
+      return { success: false, error: detail || 'Invalid credentials' };
+    }
+    return {
+      success: true,
+      wholesaler: data.wholesaler,
+      accessToken: data.access_token || null,
+    };
+  } catch (error) {
+    return { success: false, error: 'Unable to contact the workspace authentication service.' };
+  }
+}
+
 async function signInStaffOnline(phoneNumber, passcode, storeNo) {
   try {
-    const response = await net.fetch('https://adeego.store/signin/staff', {
+    const response = await net.fetch(`${getApiBaseUrl()}/signin/staff`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -65,7 +94,11 @@ async function signInStaffOnline(phoneNumber, passcode, storeNo) {
         .replace(/^An error occurred:\s*(?:401:\s*)?/i, '');
       return { success: false, error: detail || 'Invalid credentials' };
     }
-    return { success: true, staff: data.staff };
+    return {
+      success: true,
+      staff: data.staff,
+      accessToken: data.access_token || null,
+    };
   } catch (error) {
     return { success: false, error: 'Unable to contact the staff authentication service.' };
   }
@@ -73,6 +106,7 @@ async function signInStaffOnline(phoneNumber, passcode, storeNo) {
 
 function setupIpcHandlers(ipcMain, db, mainWindow) {
   let authContext = null;
+  let apiAccessToken = null;
 
   const unauthorized = (scope) => ({
     success: false,
@@ -134,6 +168,67 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
     return openaiAuth.getOpenAIAuthStatus();
   });
 
+  ipcMain.handle('sign-in-wholesaler', async (event, name, passcode) => {
+    const result = await signInWholesalerOnline(name, passcode);
+    if (result.success && result.accessToken) {
+      apiAccessToken = result.accessToken;
+    }
+    return result.success
+      ? { success: true, wholesaler: result.wholesaler }
+      : result;
+  });
+
+  ipcMain.handle('mpesa-stk-push', async (event, payload) => {
+    const authenticatedStaff = await getAuthenticatedStaff();
+    if (!can(authenticatedStaff, 'pos:sell')) {
+      return unauthorized('M-Pesa STK push');
+    }
+    if (!apiAccessToken) {
+      return { success: false, status: 401, error: 'Online sign-in is required before initiating M-Pesa STK push.' };
+    }
+    try {
+      const response = await net.fetch(`${getApiBaseUrl()}/mpesa/stk-push`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiAccessToken}`,
+        },
+        body: JSON.stringify(payload || {}),
+      });
+      const data = await response.json().catch(() => ({}));
+      return { ok: response.ok, status: response.status, data };
+    } catch (error) {
+      return { ok: false, status: 0, error: 'Network error contacting M-Pesa service.' };
+    }
+  });
+
+  ipcMain.handle('mpesa-check-status', async (event, checkoutId) => {
+    const authenticatedStaff = await getAuthenticatedStaff();
+    if (!can(authenticatedStaff, 'pos:sell')) {
+      return unauthorized('M-Pesa transaction status');
+    }
+    if (!apiAccessToken) {
+      return { ok: false, status: 401, error: 'Online sign-in is required to verify M-Pesa transactions.' };
+    }
+    const safeId = encodeURIComponent(String(checkoutId || '').trim());
+    if (!safeId) {
+      return { ok: false, status: 400, error: 'Checkout request ID is required.' };
+    }
+    try {
+      const response = await net.fetch(`${getApiBaseUrl()}/mpesa/transaction/${safeId}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiAccessToken}`,
+        },
+      });
+      const data = await response.json().catch(() => ({}));
+      return { ok: response.ok, status: response.status, data };
+    } catch (error) {
+      return { ok: false, status: 0, error: 'Network error checking M-Pesa transaction status.' };
+    }
+  });
+
   ipcMain.handle('set-authenticated-staff', async (event, staffOrId, requestedStoreNo) => {
     if (!staffOrId) {
       authContext = null;
@@ -157,9 +252,17 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
 
   ipcMain.handle('sign-in-staff', async (event, phoneNumber, passcode, storeNo) => {
     let result = await staffService.signInStaff(db, phoneNumber, passcode, storeNo);
-    if (!result.success) {
+    if (result.success) {
+      // Opportunistically obtain a fresh API bearer token in the background if online
+      signInStaffOnline(phoneNumber, passcode, storeNo)
+        .then((online) => {
+          if (online.success && online.accessToken) apiAccessToken = online.accessToken;
+        })
+        .catch(() => null);
+    } else {
       const online = await signInStaffOnline(phoneNumber, passcode, storeNo);
       if (online.success) {
+        if (online.accessToken) apiAccessToken = online.accessToken;
         const remoteStoreNo = online.staff.storeNo || String(online.staff._id || '').split(':')[0];
         if (String(remoteStoreNo) !== String(storeNo)) {
           return { success: false, error: 'This staff account belongs to another store.' };
