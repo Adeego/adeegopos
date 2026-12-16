@@ -183,15 +183,12 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
     if (!can(authenticatedStaff, 'pos:sell')) {
       return unauthorized('M-Pesa STK push');
     }
-    if (!apiAccessToken) {
-      return { success: false, status: 401, error: 'Online sign-in is required before initiating M-Pesa STK push.' };
-    }
     try {
       const response = await net.fetch(`${getApiBaseUrl()}/mpesa/stk-push`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiAccessToken}`,
+          ...(apiAccessToken ? { Authorization: `Bearer ${apiAccessToken}` } : {}),
         },
         body: JSON.stringify(payload || {}),
       });
@@ -207,9 +204,6 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
     if (!can(authenticatedStaff, 'pos:sell')) {
       return unauthorized('M-Pesa transaction status');
     }
-    if (!apiAccessToken) {
-      return { ok: false, status: 401, error: 'Online sign-in is required to verify M-Pesa transactions.' };
-    }
     const safeId = encodeURIComponent(String(checkoutId || '').trim());
     if (!safeId) {
       return { ok: false, status: 400, error: 'Checkout request ID is required.' };
@@ -219,7 +213,7 @@ function setupIpcHandlers(ipcMain, db, mainWindow) {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiAccessToken}`,
+          ...(apiAccessToken ? { Authorization: `Bearer ${apiAccessToken}` } : {}),
         },
       });
       const data = await response.json().catch(() => ({}));
