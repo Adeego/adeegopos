@@ -76,6 +76,10 @@ function normalizePaymentMethod(value) {
     return 'MPESA';
   }
 
+  if (upperMethod === 'CUSTOMER CREDIT' || upperMethod === 'ON CREDIT') {
+    return 'CREDIT';
+  }
+
   if (['CASH', 'MPESA', 'CREDIT', 'HYBRID'].includes(upperMethod)) {
     return upperMethod;
   }
@@ -156,6 +160,7 @@ function buildSaleDocument(saleData = {}, overrides = {}) {
     transactionCost: Number(transactionCost.toFixed(2)),
     change: toNumber(saleData.change),
     note: saleData.note || '',
+    address: String(saleData.address || '').trim(),
     paymentMethod,
     paymentBreakdown,
     saleType: saleData.saleType || 'NEW SALE',
@@ -831,12 +836,15 @@ function getSaleBalancePreview(sale = {}, account = null) {
     }
 
     if (isCreditPaymentMethod(paymentMethod) && customerId) {
+      const isHybrid = normalizePaymentMethod(sale.paymentMethod) === 'HYBRID';
       customerDeltas.push({
         entityType: 'customer',
         entityId: customerId,
         delta: Number((isReturn ? amount : -amount).toFixed(2)),
         bucket: 'customer_balance',
-        description: isReturn ? 'Credit sale return posted' : 'Credit sale posted',
+        description: isHybrid
+          ? (isReturn ? 'Hybrid sale return (Credit)' : 'Hybrid sale (Credit)')
+          : (isReturn ? 'Credit sale return posted' : 'Credit sale posted'),
         paymentMethod,
         amount,
         transactionCost: payment.transactionCost,
@@ -875,12 +883,15 @@ async function getSaleBalanceRows(db, sale, options = {}, accountCache = null) {
     }
 
     if (isCreditPaymentMethod(paymentMethod) && customerId) {
+      const isHybrid = normalizePaymentMethod(sale.paymentMethod) === 'HYBRID';
       customerDeltas.push({
         entityType: 'customer',
         entityId: customerId,
         delta: Number((isReturn ? amount : -amount).toFixed(2)),
         bucket: 'customer_balance',
-        description: isReturn ? 'Credit sale return posted' : 'Credit sale posted',
+        description: isHybrid
+          ? (isReturn ? 'Hybrid sale return (Credit)' : 'Hybrid sale (Credit)')
+          : (isReturn ? 'Credit sale return posted' : 'Credit sale posted'),
         paymentMethod,
         amount,
         transactionCost: payment.transactionCost,
@@ -1279,6 +1290,7 @@ async function applySaleBalanceEffects(db, sale, options = {}, precomputedRows =
       metadata: {
         saleType: sale.saleType,
         paymentMethod: sale.paymentMethod,
+        paymentBreakdown: getSalePaymentBreakdown(sale),
         paymentLegMethod: row.paymentMethod,
         paymentLegAmount: row.amount,
         paymentLegTransactionCost: row.transactionCost,
@@ -1430,6 +1442,7 @@ module.exports = {
   getSaleNetItemSubtotal,
   getSalePaymentBreakdown,
   getTransactionImpactRows,
+  isCreditPaymentMethod,
   normalizePaymentMethod,
   normalizeRole,
   postSale,

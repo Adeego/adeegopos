@@ -3,6 +3,8 @@ const {
   getSaleNetAmount,
   getSalePaymentBreakdown,
   getTransactionImpactRows,
+  isCreditPaymentMethod,
+  normalizePaymentMethod,
   shouldIncludeSaleInMetrics,
   shouldIncludeTransactionInMetrics,
   toNumber,
@@ -189,21 +191,46 @@ function createLedgerRowBase(row = {}) {
   };
 }
 
-function buildLedgerRowFromEntry(entry = {}) {
+function buildLedgerRowFromEntry(entry = {}, salesById = null) {
+  const linkedSale = entry.sourceDocType === 'sale' && entry.sourceDocId && salesById
+    ? salesById.get(entry.sourceDocId) || null
+    : null;
+  const paymentMethod = normalizePaymentMethod(
+    entry.metadata?.paymentMethod || linkedSale?.paymentMethod || ''
+  );
+  const isHybridSale = entry.sourceDocType === 'sale' && paymentMethod === 'HYBRID';
+  const isReturn = (entry.metadata?.saleType || linkedSale?.saleType) === 'RETURN SALE';
+  const paymentBreakdown = entry.metadata?.paymentBreakdown
+    || (linkedSale ? getSalePaymentBreakdown(linkedSale) : null);
+  let description = entry.description;
+  if (isHybridSale && (!description || description === 'Credit sale posted' || description === 'Credit sale' || description === 'Credit sale return posted' || description === 'Credit sale return')) {
+    description = isReturn ? 'Hybrid sale return (Credit)' : 'Hybrid sale (Credit)';
+  }
+
   return createLedgerRowBase({
     ...entry,
+    description,
+    metadata: {
+      ...(entry.metadata || {}),
+      ...(isHybridSale ? { paymentMethod: 'HYBRID' } : {}),
+      ...(paymentBreakdown ? { paymentBreakdown } : {}),
+    },
     date: entry.date || entry.createdAt,
     ref: entry.sourceDocId || entry._id,
   });
 }
 
 function buildLegacySaleLedgerRow(sale = {}) {
-  const amount = getSalePaymentBreakdown(sale)
-    .filter((payment) => payment.method === 'CREDIT')
+  const breakdown = getSalePaymentBreakdown(sale);
+  const amount = breakdown
+    .filter((payment) => isCreditPaymentMethod(payment.method))
     .reduce((sum, payment) => sum + Math.abs(toNumber(payment.amount)), 0);
   if (!amount) {
     return null;
   }
+
+  const isHybrid = normalizePaymentMethod(sale.paymentMethod) === 'HYBRID';
+  const isReturn = sale.saleType === 'RETURN SALE';
 
   return createLedgerRowBase({
     ...sale,
@@ -211,11 +238,14 @@ function buildLegacySaleLedgerRow(sale = {}) {
     sourceDocType: 'sale',
     sourceDocId: sale._id,
     date: sale.createdAt,
-    delta: sale.saleType === 'RETURN SALE' ? amount : -amount,
-    description: sale.saleType === 'RETURN SALE' ? 'Credit sale return' : 'Credit sale',
+    delta: isReturn ? amount : -amount,
+    description: isHybrid
+      ? (isReturn ? 'Hybrid sale return (Credit)' : 'Hybrid sale (Credit)')
+      : (isReturn ? 'Credit sale return' : 'Credit sale'),
     metadata: {
       saleType: sale.saleType,
       paymentMethod: sale.paymentMethod,
+      paymentBreakdown: breakdown,
       legacySynthesized: true,
     },
   });
@@ -334,6 +364,7 @@ async function findCustomerTransactions(db, customerId, storeNo) {
 }
 
 async function getAllCustomerLedgerRows(db, customerId, storeNo) {
+  await ensureCustomerActivityIndexes(db);
   const [ledgerResult, salesResult, transactionsResult] = await Promise.all([
     findAll(db, {
       selector: {
@@ -351,7 +382,8 @@ async function getAllCustomerLedgerRows(db, customerId, storeNo) {
     findCustomerTransactions(db, customerId, storeNo),
   ]);
 
-  const ledgerRows = (ledgerResult.docs || []).map(buildLedgerRowFromEntry);
+  const salesById = new Map(salesResult.map((sale) => [sale._id, sale]));
+  const ledgerRows = (ledgerResult.docs || []).map((entry) => buildLedgerRowFromEntry(entry, salesById));
   const representedSaleIds = new Set(
     ledgerRows
       .filter((row) => row.sourceDocType === 'sale' && row.sourceDocId)
@@ -366,7 +398,7 @@ async function getAllCustomerLedgerRows(db, customerId, storeNo) {
   const legacySales = salesResult
     .filter((sale) =>
       getCurrentCustomerId(sale) === customerId &&
-      getSalePaymentBreakdown(sale).some((payment) => payment.method === 'CREDIT') &&
+      getSalePaymentBreakdown(sale).some((payment) => isCreditPaymentMethod(payment.method)) &&
       shouldIncludeSaleInMetrics(sale) &&
       !representedSaleIds.has(sale._id)
     )
@@ -587,7 +619,7 @@ async function getTodayCreditSales(db, input) {
     const sales = (salesResult.docs || [])
       .map(decorateSale)
       .filter((sale) =>
-        getSalePaymentBreakdown(sale).some((payment) => payment.method === 'CREDIT') &&
+        getSalePaymentBreakdown(sale).some((payment) => isCreditPaymentMethod(payment.method)) &&
         shouldIncludeSaleInMetrics(sale) &&
         inDateRange(sale.createdAt, start, end)
       )
@@ -668,9 +700,10 @@ async function getTodayCustomerTransactions(db, input) {
 async function getCustomerLedger(db, customerId, fromDate, toDate, storeNo) {
   try {
     const customer = await db.get(customerId);
+    const effectiveStoreNo = storeNo || customer.storeNo;
     const { start, end } = normalizeDateRange(fromDate, toDate);
     const ledger = attachRunningBalances(
-      await getAllCustomerLedgerRows(db, customerId, storeNo),
+      await getAllCustomerLedgerRows(db, customerId, effectiveStoreNo),
       customer.balance
     ).filter((entry) => inDateRange(entry.date, start, end));
 
@@ -686,6 +719,7 @@ async function getCustomerAging(db, customerId, storeNo) {
   console.log(`[getCustomerAging] Starting for customerId: ${customerId}, storeNo: ${storeNo}`);
   try {
     const customer = await db.get(customerId);
+    const effectiveStoreNo = storeNo || customer.storeNo;
     let balance = toNumber(customer.balance);
     console.log(`[getCustomerAging] Customer balance: ${balance}`);
 
@@ -703,7 +737,7 @@ async function getCustomerAging(db, customerId, storeNo) {
 
     console.log(`[getCustomerAging] Outstanding Debt: ${outstandingDebt}`);
 
-    const ledgerRows = await getAllCustomerLedgerRows(db, customerId, storeNo);
+    const ledgerRows = await getAllCustomerLedgerRows(db, customerId, effectiveStoreNo);
     console.log(`[getCustomerAging] Found ${ledgerRows.length} customer ledger rows.`);
     
     const debits = [];

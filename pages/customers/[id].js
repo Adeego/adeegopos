@@ -37,6 +37,13 @@ import { format } from "date-fns"
 import { cn } from "@/lib/utils"
 import { can } from "@/lib/rbac"
 
+function formatPaymentBreakdownSummary(breakdown) {
+  if (!Array.isArray(breakdown) || breakdown.length === 0) return '';
+  return breakdown
+    .map((payment) => `${payment.method}: KSH ${Number(payment.amount || 0).toLocaleString()}`)
+    .join(' + ');
+}
+
 export default function CustomerDetail() {
   const [customer, setCustomer] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
@@ -204,6 +211,11 @@ export default function CustomerDetail() {
         setLedger(result.ledger);
       } else {
         console.error('Failed to fetch customer ledger:', result.error);
+        toast({
+          title: "Error",
+          description: result.error || "Failed to load customer ledger.",
+          variant: "destructive",
+        });
       }
     } catch (error) {
       console.error('Error fetching customer ledger:', error);
@@ -268,7 +280,9 @@ export default function CustomerDetail() {
           title: "Success",
           description: "Sale marked as paid successfully"
         })
+        fetchSelectedCustomer()
         fetchCustomerSales()
+        fetchCustomerLedger()
       } else {
         toast({
           title: "Error",
@@ -608,7 +622,9 @@ export default function CustomerDetail() {
                                                   <p className="text-sm font-medium text-muted-foreground">Payment Method</p>
                                                   <p className="flex items-center gap-1">
                                                     <CreditCardIcon className="h-4 w-4" />
-                                                    {selectedSale.paymentMethod}
+                                                    {selectedSale.paymentMethod === 'HYBRID' && Array.isArray(selectedSale.paymentBreakdown) && selectedSale.paymentBreakdown.length > 0
+                                                      ? formatPaymentBreakdownSummary(selectedSale.paymentBreakdown)
+                                                      : selectedSale.paymentMethod}
                                                   </p>
                                                 </div>
                                                 <div className="space-y-1">
@@ -622,6 +638,15 @@ export default function CustomerDetail() {
                                                   <p className="text-sm font-medium text-muted-foreground">Total Amount</p>
                                                   <p className="font-semibold">KSH {selectedSale.totalAmount.toLocaleString()}</p>
                                                 </div>
+                                                {selectedSale.address && (
+                                                  <div className="space-y-1 col-span-2">
+                                                    <p className="text-sm font-medium text-muted-foreground">Address</p>
+                                                    <p className="flex items-center gap-1">
+                                                      <MapPin className="h-4 w-4" />
+                                                      {selectedSale.address}
+                                                    </p>
+                                                  </div>
+                                                )}
                                               </div>
                 
                                               <div className="mt-6">
@@ -790,7 +815,12 @@ export default function CustomerDetail() {
                                   <TableCell>
                                     <div className="flex flex-col">
                                       <span className="font-medium">{entry.description}</span>
-                                      <span className="text-xs text-muted-foreground">ID: {entry.ref.slice(-6)}</span>
+                                      {entry.metadata?.paymentMethod === 'HYBRID' && Array.isArray(entry.metadata?.paymentBreakdown) && entry.metadata.paymentBreakdown.length > 0 && (
+                                        <span className="text-xs text-muted-foreground">
+                                          {formatPaymentBreakdownSummary(entry.metadata.paymentBreakdown)}
+                                        </span>
+                                      )}
+                                      <span className="text-xs text-muted-foreground">ID: {String(entry.ref || '').slice(-6)}</span>
                                     </div>
                                   </TableCell>
                                   <TableCell className="text-right">

@@ -124,6 +124,7 @@ function SaleCard() {
   const [cashierAccountsLoaded, setCashierAccountsLoaded] = useState(false);
   const cashierAccountsRequestRef = useRef(0);
   const [note, setNote] = useState('');
+  const [address, setAddress] = useState('');
   const [change, setChange] = useState(null)
   const [discount, setDiscount] = useState(0)
   const store = useWsinfoStore((state) => state.wsinfo);
@@ -671,6 +672,7 @@ function SaleCard() {
     setTransactionCost(0);
     setPaymentBreakdown(buildDefaultPaymentBreakdown());
     setNote('');
+    setAddress('');
     fetchDefaultCustomer(store.storeNo);
   }, [buildDefaultPaymentBreakdown, fetchDefaultCustomer, getDefaultPaymentMethod, store.storeNo]);
 
@@ -686,6 +688,7 @@ function SaleCard() {
         saleType,
         fulfillmentType,
         note,
+        address,
         totalAmount,
         servedBy,
         transactionCost,
@@ -706,10 +709,11 @@ function SaleCard() {
     setPaymentMethod(draft.paymentMethod);
     setSaleType(draft.saleType);
     setFulfillmentType(draft.fulfillmentType);
-    setNote(draft.note);
+    setNote(draft.note || '');
+    setAddress(draft.address || '');
     setTransactionCost(draft.transactionCost || 0);
     setPaymentBreakdown(draft.paymentBreakdown || buildDefaultPaymentBreakdown());
-  }, [buildDefaultPaymentBreakdown, selectedProducts, customer, paymentMethod, saleType, fulfillmentType, note, totalAmount, transactionCost, paymentBreakdown, addDraft, servedBy, toast]);
+  }, [buildDefaultPaymentBreakdown, selectedProducts, customer, paymentMethod, saleType, fulfillmentType, note, address, totalAmount, transactionCost, paymentBreakdown, addDraft, servedBy, toast]);
 
   const handleCreateSale = async () => {
     if (!validateSale()) {
@@ -755,6 +759,7 @@ function SaleCard() {
       transactionCost: paymentMethod === 'CREDIT' ? 0 : Number(transactionCost) || 0,
       change: change,
       note: `${note}`,
+      address: `${address}`.trim(),
       paymentMethod: paymentMethod === 'HYBRID' ? 'HYBRID' : paymentMethod === 'CREDIT' ? 'CREDIT' : selectedAccount?.name,
       paymentBreakdown: normalizedPaymentBreakdown,
       saleType: saleType,
@@ -857,6 +862,7 @@ function SaleCard() {
               fulfillmentType={fulfillmentType}
               servedBy={servedBy}
               note={note}
+              address={address}
               transactionCost={transactionCost}
               paymentBreakdown={paymentBreakdown}
               onNext={() => setSaleDetail(true)}
@@ -915,6 +921,8 @@ function SaleCard() {
         setPaymentBreakdown={setPaymentBreakdown}
         note={note}
         setNote={setNote}
+        address={address}
+        setAddress={setAddress}
         servedBy={servedBy}
         change={change}
         totalAmount={totalAmount}

@@ -1,7 +1,6 @@
 const { app, BrowserWindow, protocol, ipcMain, net, dialog } = require("electron");
 const path = require("path");
 const fs = require('fs');
-const os = require('os');
 const dotenv = require('dotenv');
 
 // Development may use a local .env. Packaged builds load an allowlisted,
@@ -35,7 +34,10 @@ const { openPouchDB } = require("./pouchSync");
 const setupIpcHandlers = require("./ipcHandlers");
 const { autoUpdater } = require("electron-updater");
 const { execFile } = require('child_process');
-const nodeNet = require('net');
+const {
+  DEFAULT_PRINTER_PORT: PRINTER_PORT,
+  discoverPrinterIp,
+} = require('./services/printerDiscovery');
 
 let escpos;
 function getEscpos() {
@@ -57,88 +59,7 @@ if (process.env.ADEEGO_DISABLE_GPU === '1') {
 }
 
 let device;
-const PRINTER_PORT = 9100;
-const PRINTER_SCAN_CONCURRENCY = 32;
-const PRINTER_SCAN_TIMEOUT_MS = 500;
-
-function detectLocalPrinterSubnet() {
-  const configuredSubnet = String(process.env.ADEEGO_PRINTER_SUBNET || '').trim();
-  if (configuredSubnet) return configuredSubnet;
-
-  const interfaces = os.networkInterfaces();
-  for (const entries of Object.values(interfaces)) {
-    for (const entry of entries || []) {
-      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
-        const octets = entry.address.split('.');
-        if (octets.length === 4) {
-          return `${octets[0]}.${octets[1]}.${octets[2]}.0/24`;
-        }
-      }
-    }
-  }
-  return '192.168.8.0/24';
-}
-
-function parseSubnetHosts(target) {
-  const trimmed = String(target || '').trim();
-  if (!trimmed) return [];
-
-  const cidrMatch = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
-  if (cidrMatch) {
-    const prefix = `${cidrMatch[1]}.${cidrMatch[2]}.${cidrMatch[3]}`;
-    const mask = Number(cidrMatch[5]);
-    if (mask >= 24 && mask <= 32) {
-      const hostCount = Math.max(1, (1 << (32 - mask)) - 2);
-      const baseLastOctet = Number(cidrMatch[4]) & (~((1 << (32 - mask)) - 1) & 255);
-      const start = mask === 32 ? Number(cidrMatch[4]) : baseLastOctet + 1;
-      const end = mask === 32 ? Number(cidrMatch[4]) : Math.min(254, baseLastOctet + hostCount);
-      const hosts = [];
-      for (let octet = start; octet <= end; octet += 1) {
-        hosts.push(`${prefix}.${octet}`);
-      }
-      return hosts;
-    }
-  }
-
-  const rangeMatch = trimmed.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})-(\d{1,3})$/);
-  if (rangeMatch) {
-    const start = Math.max(1, Math.min(254, Number(rangeMatch[2])));
-    const end = Math.max(start, Math.min(254, Number(rangeMatch[3])));
-    const hosts = [];
-    for (let octet = start; octet <= end; octet += 1) {
-      hosts.push(`${rangeMatch[1]}.${octet}`);
-    }
-    return hosts;
-  }
-
-  if (nodeNet.isIPv4(trimmed)) {
-    return [trimmed];
-  }
-
-  return [];
-}
-
-function probeTcpPort(ip, port, timeoutMs = PRINTER_SCAN_TIMEOUT_MS, activeSockets = null) {
-  return new Promise((resolve) => {
-    const socket = new nodeNet.Socket();
-    let settled = false;
-
-    const finish = (isOpen) => {
-      if (settled) return;
-      settled = true;
-      if (activeSockets) activeSockets.delete(socket);
-      socket.destroy();
-      resolve(isOpen);
-    };
-
-    if (activeSockets) activeSockets.add(socket);
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(false));
-    socket.once('error', () => finish(false));
-    socket.connect(port, ip);
-  });
-}
+let printerDiscoveryPromise = null;
 
 function connectPrinterAtIp(ip, port = PRINTER_PORT) {
   const escposLib = getEscpos();
@@ -153,53 +74,23 @@ function connectPrinterAtIp(ip, port = PRINTER_PORT) {
 }
 
 async function findAndConnectPrinter() {
-  const configuredIp = String(process.env.ADEEGO_PRINTER_IP || '').trim();
-  if (configuredIp) {
-    connectPrinterAtIp(configuredIp, PRINTER_PORT);
-    return;
+  if (printerDiscoveryPromise) {
+    return printerDiscoveryPromise;
   }
 
-  const targetSubnet = detectLocalPrinterSubnet();
-  const hosts = parseSubnetHosts(targetSubnet);
-  if (hosts.length === 0) {
-    throw new Error(`Invalid printer subnet target: ${targetSubnet}`);
-  }
+  printerDiscoveryPromise = (async () => {
+    const discovered = await discoverPrinterIp({ port: PRINTER_PORT, logger: console });
+    console.log(`Found printer at ${discovered.ip}:${discovered.port}`);
+    connectPrinterAtIp(discovered.ip, discovered.port);
+    return discovered;
+  })().finally(() => {
+    printerDiscoveryPromise = null;
+  });
 
-  console.log(`Scanning for network printer on ${targetSubnet}...`);
-  let nextIndex = 0;
-  let foundIp = null;
-  const activeSockets = new Set();
-
-  const abortRemaining = () => {
-    for (const socket of activeSockets) {
-      socket.destroy();
-    }
-    activeSockets.clear();
-  };
-
-  const worker = async () => {
-    while (!foundIp && nextIndex < hosts.length) {
-      const ip = hosts[nextIndex];
-      nextIndex += 1;
-      const isOpen = await probeTcpPort(ip, PRINTER_PORT, PRINTER_SCAN_TIMEOUT_MS, activeSockets);
-      if (isOpen && !foundIp) {
-        foundIp = ip;
-        abortRemaining();
-        return;
-      }
-    }
-  };
-
-  const workerCount = Math.min(PRINTER_SCAN_CONCURRENCY, hosts.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
-
-  if (!foundIp) {
-    throw new Error(`No open printer port found on ${targetSubnet}.`);
-  }
-
-  console.log(`Found printer at ${foundIp}:${PRINTER_PORT}`);
-  connectPrinterAtIp(foundIp, PRINTER_PORT);
+  return printerDiscoveryPromise;
 }
+
+global.reconnectPrinter = findAndConnectPrinter;
 
 async function connectPrinterWithRetry(retries = 3, delay = 5000) {
   for (let i = 0; i < retries; i++) {

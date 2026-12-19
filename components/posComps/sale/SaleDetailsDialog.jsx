@@ -29,6 +29,8 @@ function SaleDetailsDialog({
   setPaymentBreakdown,
   note,
   setNote,
+  address,
+  setAddress,
   servedBy,
   change,
   totalAmount,
@@ -447,6 +449,16 @@ function SaleDetailsDialog({
                 <p className="text-xs text-muted-foreground">
                   Net received: KES {(Math.max(0, (Number(totalAmount) || 0) - (Number(transactionCost) || 0))).toFixed(2)}
                 </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="customer-address" className="text-base font-semibold">Address</Label>
+                <Textarea
+                  id="customer-address"
+                  placeholder="Enter customer name and address (for walk-in / non-account customers)"
+                  value={address || ''}
+                  onChange={(e) => setAddress?.(e.target.value)}
+                  className="min-h-[80px]"
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="note" className="text-base font-semibold">Note</Label>

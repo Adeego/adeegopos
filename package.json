@@ -1,7 +1,7 @@
 {
   "name": "adeegopos",
   "description": "POS App",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
@@ -76,7 +76,7 @@
       "shortcutName": "ADEEGO",
       "uninstallDisplayName": "Uninstall ADEEGO",
       "artifactName": "${productName}-Setup-${version}.${ext}",
-      "deleteAppDataOnUninstall": true
+      "deleteAppDataOnUninstall": false
     }
   },
   "dependencies": {

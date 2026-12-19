@@ -156,6 +156,11 @@ export default function ViewSale() {
                   </Badge>
                 }
               />
+              {sale.address && (
+                <div className="sm:col-span-2">
+                  <InfoItem icon={<MapPinIcon className="w-5 h-5" />} label="Sale Address" value={sale.address} />
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>

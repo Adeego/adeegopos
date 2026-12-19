@@ -42,11 +42,22 @@ function validateAuditData(audit) {
 }
 
 function renderSale(printer, sale) {
+  const addressLines = String(sale.address || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
   printer.font('a').align('ct').style('b').size(1, 1)
     .text('ADEEGO MART').text('TELL: 0725970724').text('TILL NO: 4386994')
     .size(0, 0).style('normal').text('SOUTH B, NAIROBI, KE')
     .text(formatDate(sale.createdAt)).text(`Payment: ${formatPaymentMethod(sale)}`)
-    .text(`Served By: ${sale.servedBy || ''}`).text('').text('--------------------------------------').font('a');
+    .text(`Served By: ${sale.servedBy || ''}`);
+  if (addressLines.length > 0) {
+    addressLines.forEach((line, index) => {
+      printer.text(index === 0 ? `Address: ${line}` : line);
+    });
+  }
+  printer.text('').text('--------------------------------------').font('a');
   sale.items.forEach((item) => {
     printer.tableCustom([
       { text: `${item.quantity || 0} x ${item.name || 'Unknown Item'}`, width: 0.7, align: 'LEFT' },
@@ -96,31 +107,86 @@ function renderAuditSheet(printer, audit, kind) {
 
 const printQueue = [];
 let isPrinting = false;
+let lastReconnectAttemptAt = 0;
+const RECONNECT_COOLDOWN_MS = 15000;
 
-function openAndPrint(render) {
-  return new Promise((resolve, reject) => {
-    const configured = global.printer;
-    if (!configured?.printer || !configured?.device) {
-      reject(new Error('Printer not initialized'));
-      return;
+async function ensurePrinterConfigured(forceReconnect = false) {
+  if (!forceReconnect && global.printer?.printer && global.printer?.device) {
+    return global.printer;
+  }
+
+  if (typeof global.reconnectPrinter === 'function') {
+    const now = Date.now();
+    if (forceReconnect || now - lastReconnectAttemptAt >= RECONNECT_COOLDOWN_MS) {
+      lastReconnectAttemptAt = now;
+      try {
+        await global.reconnectPrinter();
+      } catch (error) {
+        console.error('[Printer] On-demand reconnect failed:', error.message);
+      }
     }
+  }
+
+  return global.printer;
+}
+
+function sendToDevice(configured, render) {
+  return new Promise((resolve, reject) => {
     const escposLib = getEscpos();
     const device = new escposLib.Network(configured.device.address, configured.device.port);
     const printer = new escposLib.Printer(device);
+    let opened = false;
+    let settled = false;
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve();
+    };
+
     device.open((error) => {
       if (error) {
-        reject(new Error('Failed to open printer connection'));
+        device.close(() => finish(new Error(`Failed to open printer connection: ${error.message || error}`)));
         return;
       }
+      if (opened) return;
+      opened = true;
+
       try {
         render(printer);
-        printer.flush();
-        device.close(() => resolve());
+        printer.flush((flushError) => {
+          if (flushError) {
+            device.close(() => finish(new Error(`Failed to print: ${flushError.message || flushError}`)));
+            return;
+          }
+          device.close(() => finish(null));
+        });
       } catch (printError) {
-        device.close(() => reject(new Error(`Failed to print: ${printError.message}`)));
+        device.close(() => finish(new Error(`Failed to print: ${printError.message}`)));
       }
     });
   });
+}
+
+async function openAndPrint(render) {
+  let configured = await ensurePrinterConfigured(false);
+  if (!configured?.printer || !configured?.device) {
+    throw new Error('Printer not initialized');
+  }
+
+  try {
+    await sendToDevice(configured, render);
+  } catch (firstError) {
+    if (typeof global.reconnectPrinter !== 'function') {
+      throw firstError;
+    }
+    configured = await ensurePrinterConfigured(true);
+    if (!configured?.printer || !configured?.device) {
+      throw firstError;
+    }
+    await sendToDevice(configured, render);
+  }
 }
 
 async function processPrintQueue() {
@@ -167,4 +233,4 @@ function printAuditSheets(audit) {
   }
 }
 
-module.exports = { printAuditSheets, printReceipt, renderAuditSheet, validateAuditData };
+module.exports = { printAuditSheets, printReceipt, renderAuditSheet, renderSale, validateAuditData };

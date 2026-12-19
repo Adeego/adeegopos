@@ -228,7 +228,7 @@ async function createSale(db, saleData, mainWindow, actor = null) {
       console.error('Sale journal creation failed:', error);
     }
 
-    if (global.printer?.printer && global.printer?.device) {
+    if ((global.printer?.printer && global.printer?.device) || typeof global.reconnectPrinter === 'function') {
       printReceipt(result.sale).catch((error) => {
         console.error('Receipt printing failed:', error);
       });
